@@ -22,8 +22,13 @@ class RemoteDesktop {
     this.openButton = document.getElementById("open-desktop");
     this.keyButton = document.getElementById("remote-keyboard");
     this.fullscreenButton = document.getElementById("remote-fullscreen");
+    this.fullscreenTools = document.getElementById("remote-floating");
+    this.fullscreenExit = document.getElementById("remote-fullscreen-exit");
+    this.keyButtons = [this.keyButton, document.getElementById("remote-fullscreen-keys")];
     this.enabled = false;
     this.visible = false;
+    this.immersive = false;
+    this.nativeFullscreen = false;
     this.ready = false;
     this.held = 0;
     this.retryDelay = 400;
@@ -32,16 +37,35 @@ class RemoteDesktop {
     this.context = this.canvas.getContext("2d", {alpha: false});
     this.openButton.addEventListener("click", () => this.open());
     document.getElementById("remote-back").addEventListener("click", () => this.hide());
-    this.fullscreenButton.hidden = !document.fullscreenEnabled;
-    this.fullscreenButton.addEventListener("click", () => {
-      this.stage.requestFullscreen().catch(() => this.feedback("浏览器暂时无法进入全屏。"));
+    this.fullscreenButton.addEventListener("click", () => this.enterFullscreen());
+    this.fullscreenExit.addEventListener("click", () => this.leaveFullscreen());
+    document.addEventListener("fullscreenchange", () => this.fullscreenChanged());
+    document.addEventListener("keydown", (event) => {
+      if (this.immersive && !event.defaultPrevented && event.key === "Escape") this.leaveFullscreen();
     });
-    this.keyButton.addEventListener("click", () => this.focusKeyboard());
+    const resize = () => this.resizeFullscreen();
+    window.addEventListener("resize", resize);
+    window.visualViewport?.addEventListener("resize", resize);
+    window.visualViewport?.addEventListener("scroll", resize);
+    for (const button of this.keyButtons) {
+      button.setAttribute("aria-pressed", "false");
+      button.addEventListener("pointerdown", (event) => {
+        if (document.activeElement === this.keyboard) event.preventDefault();
+      });
+      button.addEventListener("click", () => {
+        if (document.activeElement === this.keyboard) {
+          this.keyboard.blur();
+          button.focus({preventScroll: true});
+        } else {
+          this.focusKeyboard();
+        }
+      });
+    }
     this.canvas.addEventListener("contextmenu", (event) => event.preventDefault());
     this.canvas.addEventListener("pointerdown", (event) => {
       if (!this.ready) return;
       event.preventDefault();
-      this.focusKeyboard();
+      if (event.pointerType === "mouse") this.focusKeyboard();
       this.canvas.setPointerCapture(event.pointerId);
       this.flushPointer(event);
     });
@@ -61,9 +85,13 @@ class RemoteDesktop {
       this.canvas.addEventListener(event, () => this.releasePointer());
     }
     this.canvas.addEventListener("wheel", (event) => this.wheel(event), {passive: false});
-    this.keyboard.addEventListener("focus", () => this.showStatus("键盘已接管 · Shift + Esc 释放"));
+    this.keyboard.addEventListener("focus", () => {
+      this.updateKeyboardButtons();
+      this.showStatus("键盘已接管 · Shift + Esc 释放");
+    });
     this.keyboard.addEventListener("blur", () => {
       this.resetKeyboard();
+      this.updateKeyboardButtons(false);
       if (this.ready) this.showStatus("画面已连接 · 点画面开始操作");
     });
     this.keyboard.addEventListener("keydown", (event) => this.key(event));
@@ -99,11 +127,61 @@ class RemoteDesktop {
     this.connect();
   }
 
+  enterFullscreen() {
+    if (!this.visible || this.immersive) return;
+    this.immersive = true;
+    this.stage.classList.add("is-immersive");
+    document.documentElement.classList.add("remote-page-fullscreen");
+    this.fullscreenTools.hidden = false;
+    this.resizeFullscreen();
+    this.fullscreenExit.focus({preventScroll: true});
+    if (document.fullscreenEnabled && this.stage.requestFullscreen) {
+      this.stage.requestFullscreen({navigationUI: "hide"}).then(() => {
+        if (!this.immersive && document.fullscreenElement === this.stage) {
+          document.exitFullscreen().catch(() => {});
+        }
+      }).catch(() => {
+        // The stage already fills the visible page when native fullscreen is unavailable.
+      });
+    }
+  }
+
+  leaveFullscreen(restoreFocus = true) {
+    if (!this.immersive) return;
+    this.releasePointer();
+    this.immersive = false;
+    this.nativeFullscreen = false;
+    this.keyboard.blur();
+    this.fullscreenTools.hidden = true;
+    this.stage.classList.remove("is-immersive");
+    document.documentElement.classList.remove("remote-page-fullscreen");
+    if (document.fullscreenElement === this.stage) document.exitFullscreen().catch(() => {});
+    if (restoreFocus && this.visible) this.fullscreenButton.focus({preventScroll: true});
+  }
+
+  fullscreenChanged() {
+    const active = document.fullscreenElement === this.stage;
+    const typingOnTouchscreen = document.activeElement === this.keyboard
+      && matchMedia("(pointer: coarse)").matches;
+    if (this.nativeFullscreen && !active && !typingOnTouchscreen) this.leaveFullscreen();
+    this.nativeFullscreen = active;
+    this.resizeFullscreen();
+  }
+
+  resizeFullscreen() {
+    const viewport = window.visualViewport;
+    if (!this.immersive || !viewport) return;
+    this.stage.style.setProperty("--remote-screen-top", `${viewport.offsetTop}px`);
+    this.stage.style.setProperty("--remote-screen-left", `${viewport.offsetLeft}px`);
+    this.stage.style.setProperty("--remote-screen-width", `${viewport.width}px`);
+    this.stage.style.setProperty("--remote-screen-height", `${viewport.height}px`);
+  }
+
   hide() {
     if (!this.visible) return;
     this.releasePointer();
     this.visible = false;
-    if (document.fullscreenElement === this.stage) document.exitFullscreen().catch(() => {});
+    this.leaveFullscreen(false);
     this.keyboard.blur();
     this.clearFrame();
     clearTimeout(this.retryTimer);
@@ -127,7 +205,7 @@ class RemoteDesktop {
 
   clearFrame() {
     this.ready = false;
-    this.keyButton.disabled = true;
+    this.updateKeyboardButtons(false);
     this.canvas.hidden = true;
     this.canvas.width = 1;
     this.canvas.height = 1;
@@ -207,7 +285,7 @@ class RemoteDesktop {
         this.ready = true;
         this.canvas.hidden = false;
         this.placeholder.hidden = true;
-        this.keyButton.disabled = false;
+        this.updateKeyboardButtons();
         this.showStatus("画面已连接 · 点画面开始操作");
       }
     } finally {
@@ -266,13 +344,21 @@ class RemoteDesktop {
     if (this.ready) this.keyboard.focus({preventScroll: true});
   }
 
+  updateKeyboardButtons(active = document.activeElement === this.keyboard) {
+    for (const button of this.keyButtons) {
+      button.disabled = !this.ready;
+      button.setAttribute("aria-pressed", String(active));
+      button.textContent = active ? "收起键盘" : "键盘";
+    }
+  }
+
   key(event) {
     if (!this.ready || this.composing || event.isComposing || event.keyCode === 229) return;
     if (event.code === "Escape" && event.shiftKey) {
       event.preventDefault();
       this.releasePointer();
       this.keyboard.blur();
-      this.keyButton.focus({preventScroll: true});
+      this.keyButtons[this.immersive ? 1 : 0].focus({preventScroll: true});
       return;
     }
     const {code, ctrlKey, shiftKey, altKey, metaKey} = event;

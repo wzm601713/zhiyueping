@@ -63,6 +63,10 @@
         <canvas id="remote-canvas" aria-label="被控电脑的主屏幕画面" hidden></canvas>
         <textarea class="remote-keys" id="remote-keys" rows="1" autocomplete="off"
           autocapitalize="off" aria-label="远程键盘，按 Shift 加 Esc 释放" tabindex="-1"></textarea>
+        <div class="remote-floating" id="remote-floating" role="group" aria-label="全屏控制" hidden>
+          <button type="button" class="glass toolbar-button" id="remote-fullscreen-keys">键盘</button>
+          <button type="button" class="glass toolbar-button" id="remote-fullscreen-exit" aria-label="退出全屏">退出</button>
+        </div>
       </div>
     </section>
 
