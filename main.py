@@ -70,9 +70,9 @@ class Desktop:
         self.address = tk.StringVar()
         self.configure_style()
         root.title(TITLE)
-        root.minsize(round(690 * self.scale), round(407 * self.scale))
+        root.minsize(round(690 * self.scale), round(460 * self.scale))
         initial_width = round(720 * self.scale)
-        initial_height = round(448 * self.scale)
+        initial_height = round(497 * self.scale)
         root.geometry(f"{initial_width}x{initial_height}")
         root.configure(bg=self.palette["background"])
         root.protocol("WM_DELETE_WINDOW", self.hide)
@@ -115,6 +115,13 @@ class Desktop:
         self.code = ttk.Label(content, style="Code.TLabel", anchor="center", padding=(13, 5))
         self.code.pack(anchor="w", pady=(4, 0))
 
+        sharing = ttk.Frame(frame, style="Share.TFrame", padding=(12, 8))
+        sharing.pack(fill="x", pady=(10, 0))
+        self.share_label = ttk.Label(sharing, style="Share.TLabel")
+        self.share_label.pack(side="left")
+        self.share_action = ttk.Button(sharing, width=15, command=self.toggle_screen_share)
+        self.share_action.pack(side="right")
+
         footer = ttk.Frame(frame)
         footer.pack(fill="x", pady=(13, 0))
         self.refresh = ttk.Button(footer, text="刷新地址", command=self.refresh_addresses)
@@ -140,7 +147,8 @@ class Desktop:
         self.refresh_addresses()
         self.update_status()
         try:
-            self.tray = TrayIcon(root, icon, self.show, self.exit)
+            self.tray = TrayIcon(root, icon, self.show, self.exit,
+                                 self.stop_screen_share, self.controller.screen_shared)
         except OSError:
             pass
 
@@ -154,11 +162,15 @@ class Desktop:
         style.configure("Online.Status.TLabel", foreground=p["accent"])
         style.configure("Warning.Status.TLabel", foreground=p["warning"])
         style.configure("Card.TFrame", background=p["card"])
+        style.configure("Share.TFrame", background=p["panel"])
+        style.configure("Share.TLabel", background=p["panel"], foreground=p["ink"])
+        style.configure("Active.Share.TLabel", foreground=p["warning"])
         style.configure("Card.TLabel", background=p["card"])
         style.configure("Muted.Card.TLabel", foreground=p["muted"])
         style.configure("Code.TLabel", background=p["panel"], foreground=p["accent"], font=("Consolas", 24, "bold"))
         style.configure("TButton", background=p["panel"], bordercolor=p["panel"], padding=(10, 7),
                         focuscolor=p["accent"], lightcolor=p["panel"], darkcolor=p["panel"])
+        style.configure("Stop.TButton", foreground=p["warning"])
         style.map("TButton", background=[("active", p["active"])],
                   foreground=[("disabled", p["muted"])])
         style.map("TCheckbutton", background=[("active", p["background"])],
@@ -197,8 +209,8 @@ class Desktop:
             self.qr.configure(image=self.qr_photo, text="")
         else:
             hint = {
-                "connected": "已有手机配对",
-                "away": "已有手机配对",
+                "connected": "已有设备配对",
+                "away": "已有设备配对",
                 "locked": "请刷新配对码",
             }.get(state, "请连接局域网")
             self.qr.configure(image="", text=hint)
@@ -223,15 +235,22 @@ class Desktop:
     def reset_pairing(self):
         self.controller.revoke()
 
+    def toggle_screen_share(self):
+        self.controller.set_screen_share(not self.controller.screen_shared())
+
+    def stop_screen_share(self):
+        self.controller.set_screen_share(False)
+
     def update_status(self):
         state, detail = self.controller.snapshot()
-        snapshot = (state, detail, bool(self.addresses))
+        sharing, viewing = self.controller.screen_status()
+        snapshot = (state, detail, bool(self.addresses), sharing, viewing)
         if self.status_value != snapshot:
             self.status_value = snapshot
             status = {
                 "connected": f"已连接 · {detail}",
-                "away": "手机暂时离线，返回页面可重连",
-                "ready": "等待配对 · 手机和电脑须在同一局域网",
+                "away": "设备暂时离线，返回页面可重连",
+                "ready": "等待配对 · 两台设备须在同一局域网",
                 "locked": "配对尝试过多，请刷新配对码",
             }[state]
             if not self.addresses and state == "ready":
@@ -243,7 +262,16 @@ class Desktop:
             self.status.configure(text=status, style=style)
             self.code.configure(text=" ".join(detail) if state == "ready" else "— — — — — —")
             self.update_pairing_links(state, detail)
-            self.action.configure(text="断开手机" if state in ("connected", "away") else "刷新配对码")
+            self.action.configure(text="断开设备" if state in ("connected", "away") else "刷新配对码")
+            self.share_label.configure(
+                text=("主屏幕正在共享" if viewing else "共享已开启 · 等待配对设备打开桌面")
+                if sharing else "共享主屏幕 · 配对设备可以观看并操作",
+                style="Active.Share.TLabel" if sharing else "Share.TLabel",
+            )
+            self.share_action.configure(text="停止屏幕共享" if sharing else "开启屏幕共享",
+                                        style="Stop.TButton" if sharing else "TButton")
+            if self.tray:
+                self.tray.set_sharing(sharing)
         self.root.after(200, self.update_status)
 
     def toggle_startup(self):

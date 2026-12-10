@@ -15,6 +15,9 @@ from wsproto import ConnectionType, WSConnection
 from wsproto.events import AcceptConnection, BytesMessage, CloseConnection, Ping, Request, TextMessage
 from wsproto.utilities import LocalProtocolError, RemoteProtocolError
 
+from mouse_input import DESKTOP_KEYS
+from screen_capture import ScreenFrames
+
 
 PORT = 8765
 PAIR_SECONDS = 300
@@ -29,6 +32,7 @@ ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/desktop.js": ("desktop.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -72,12 +76,36 @@ def valid_actions(actions):
     return True
 
 
+def valid_desktop_actions(actions):
+    if not isinstance(actions, list) or not 1 <= len(actions) <= 8:
+        return False
+    for action in actions:
+        if not isinstance(action, list):
+            return False
+        match action:
+            case ["position", x, y] if all(type(n) is int and 0 <= n <= 65535 for n in (x, y)):
+                continue
+            case ["scroll", x, y] if all(type(n) is int and abs(n) <= 960 for n in (x, y)):
+                continue
+            case ["button", "left" | "right" | "middle", down] if type(down) is bool:
+                continue
+            case ["key", str(code), modifiers] if code in DESKTOP_KEYS and type(modifiers) is int and 0 <= modifiers < 16:
+                continue
+            case ["release"]:
+                continue
+            case _:
+                return False
+    return True
+
+
 @dataclass
 class Session:
     token: str
     address: str
     last_seen: float
     connection: object = None
+    screen: socket.socket | None = None
+    screen_size: tuple[int, int] | None = None
 
 
 class Controller:
@@ -88,6 +116,9 @@ class Controller:
         self.session = None
         self.dragging = False
         self.drag_deadline = 0
+        self.sharing_screen = False
+        self.desktop_buttons = set()
+        self.desktop_deadline = 0
         self.closed = False
         self.new_code()
 
@@ -109,18 +140,87 @@ class Controller:
     def revoke(self, *, closing=False):
         with self.lock:
             self.closed |= closing
-            self.session = None
+            if closing:
+                self.sharing_screen = False
+            self.reset_session()
+
+    def reset_session(self):
+        self.close_screen()
+        self.session = None
+        self.release_drag()
+        self.new_code()
+
+    def screen_shared(self):
+        with self.lock:
+            return self.sharing_screen
+
+    def screen_status(self):
+        with self.lock:
+            return self.sharing_screen, bool(self.session and self.session.screen_size)
+
+    def set_screen_share(self, enabled):
+        with self.lock:
+            if not self.closed and self.sharing_screen != enabled:
+                self.sharing_screen = enabled
+                self.reset_session()
+
+    def release_desktop_buttons(self):
+        self.desktop_deadline = 0
+        for button in self.desktop_buttons.copy():
+            try:
+                self.mouse.button(button, False)
+            except OSError:
+                continue
+            self.desktop_buttons.remove(button)
+
+    def close_screen(self):
+        if self.session and self.session.screen:
+            stream = self.session.screen
+            self.session.screen = None
+            self.session.screen_size = None
+            try:
+                stream.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        self.release_desktop_buttons()
+
+    def attach_screen(self, token, address, connection):
+        with self.lock:
+            if (not self.sharing_screen or not self.session or not self.session.connection
+                    or self.session.address != address or not hmac.compare_digest(self.session.token, token)):
+                return False
+            self.close_screen()
             self.release_drag()
-            self.new_code()
+            self.session.screen = connection
+            return True
+
+    def detach_screen(self, connection):
+        with self.lock:
+            if self.session and self.session.screen is connection:
+                self.close_screen()
+
+    def screen_current(self, connection):
+        with self.lock:
+            return self.sharing_screen and self.session is not None and self.session.screen is connection
+
+    def set_screen_size(self, connection, size):
+        with self.lock:
+            if not self.sharing_screen or not self.session or self.session.screen is not connection:
+                return False
+            self.session.screen_size = size
+            if size is None:
+                self.release_desktop_buttons()
+            return True
 
     def tick(self):
         with self.lock:
             now = monotonic()
             if self.dragging and now > self.drag_deadline:
                 self.release_drag()
+            if self.desktop_buttons and now > self.desktop_deadline:
+                self.release_desktop_buttons()
             if self.session and now - self.session.last_seen > RESUME_SECONDS:
-                self.session = None
-                self.new_code()
+                self.reset_session()
             if not self.session and now > self.expires:
                 self.new_code()
 
@@ -137,7 +237,7 @@ class Controller:
             if self.closed:
                 return 503, {"error": "服务已关闭。"}
             if self.session:
-                return 409, {"error": "已有手机配对，请在电脑端先断开。"}
+                return 409, {"error": "已有设备配对，请在电脑端先断开。"}
             if self.attempts >= 8:
                 return 429, {"error": "尝试次数过多，请在电脑端刷新配对码。"}
             if monotonic() > self.expires:
@@ -154,6 +254,7 @@ class Controller:
             if (not self.session or self.session.address != address
                     or not hmac.compare_digest(self.session.token, token)):
                 return False
+            self.close_screen()
             self.release_drag()
             self.session.connection = connection
             self.session.last_seen = monotonic()
@@ -162,6 +263,7 @@ class Controller:
     def detach(self, connection):
         with self.lock:
             if self.session and self.session.connection is connection:
+                self.close_screen()
                 self.release_drag()
                 self.session.connection = None
                 self.session.last_seen = monotonic()
@@ -192,6 +294,35 @@ class Controller:
     def focus_state(self):
         return self.text_focus.snapshot() if self.text_focus else None
 
+    def desktop_input(self, actions):
+        if not valid_desktop_actions(actions):
+            return {"type": "invalid"}
+        if not self.sharing_screen or not self.session.screen_size:
+            return {"type": "desktop-unavailable"}
+        try:
+            for kind, *args in actions:
+                if kind == "position":
+                    self.mouse.move_absolute(*args, *self.session.screen_size)
+                elif kind == "button":
+                    button, down = args
+                    if down != (button in self.desktop_buttons):
+                        self.mouse.button(button, down)
+                        if down:
+                            self.desktop_buttons.add(button)
+                            self.desktop_deadline = monotonic() + DRAG_SECONDS
+                        else:
+                            self.desktop_buttons.remove(button)
+                elif kind == "scroll":
+                    self.mouse.scroll(*args)
+                elif kind == "key":
+                    self.mouse.desktop_key(*args)
+                else:
+                    self.release_desktop_buttons()
+        except OSError:
+            self.release_desktop_buttons()
+            return {"type": "desktop-error"}
+        return None
+
     def receive(self, message, connection):
         with self.lock:
             if not self.session:
@@ -200,19 +331,28 @@ class Controller:
                 return {"type": "replaced"}
             self.session.last_seen = monotonic()
             if message.get("type") == "bye":
-                self.release_drag()
-                self.session = None
-                self.new_code()
+                self.reset_session()
                 return {"type": "revoked"}
             if message.get("type") == "ping":
                 if self.dragging and self.drag_deadline and message.get("drag") is True:
                     self.drag_deadline = monotonic() + DRAG_SECONDS
                 elif self.dragging:
                     self.release_drag()
+                if self.desktop_buttons:
+                    if self.desktop_deadline and message.get("desktopHeld") is True:
+                        self.desktop_deadline = monotonic() + DRAG_SECONDS
+                    else:
+                        self.release_desktop_buttons()
                 revision = message.get("revision")
                 return {"type": "pong", "drag": self.dragging,
                         "revision": revision if type(revision) is int else None,
-                        "focus": self.focus_state()}
+                        "focus": self.focus_state(), "screen": self.sharing_screen}
+            if message.get("type") == "desktop":
+                return self.desktop_input(message.get("actions"))
+            if message.get("type") == "desktop-text":
+                if not self.sharing_screen or not self.session.screen_size:
+                    return {"type": "desktop-unavailable"}
+                return self.send_text(message)
             if message.get("type") == "text":
                 return self.send_text(message)
             if message.get("type") != "input" or not valid_actions(message.get("actions")):
@@ -307,7 +447,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", (
             "default-src 'none'; script-src 'self'; style-src 'self'; "
-            "img-src 'self' data:; connect-src 'self' "
+            "img-src 'self' data: blob:; connect-src 'self' "
             f"ws://{self.connection.getsockname()[0]}:{self.server.server_port} "
             f"ws://localhost:{self.server.server_port}; base-uri 'none'; "
             "form-action 'none'; frame-ancestors 'none'"
@@ -322,11 +462,11 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host():
             self.close_connection = True
             self.respond(403)
-        elif self.path == "/control":
+        elif self.path in ("/control", "/screen"):
             if not self.same_origin() or self.headers.get("Upgrade", "").lower() != "websocket":
                 self.respond(403)
                 return
-            self.serve_control()
+            self.serve_websocket(screen=self.path == "/screen")
         else:
             asset = self.server.assets.get(self.path)
             if asset:
@@ -356,7 +496,23 @@ class Handler(BaseHTTPRequestHandler):
         status, data = self.server.controller.pair(code, self.client_address[0])
         self.respond(status, json.dumps(data).encode(), "application/json")
 
-    def serve_control(self):
+    def send_screen_frame(self, protocol, frames):
+        controller = self.server.controller
+        try:
+            geometry, jpeg = frames.capture(lambda: controller.screen_current(self.connection))
+        except OSError:
+            frames.reset()
+            if not controller.set_screen_size(self.connection, None):
+                return False
+            event = TextMessage(data='{"type":"screen-unavailable"}')
+        else:
+            if not geometry or not controller.set_screen_size(self.connection, geometry):
+                return False
+            event = BytesMessage(data=jpeg) if jpeg else TextMessage(data='{"type":"screen-unchanged"}')
+        self.wfile.write(protocol.send(event))
+        return True
+
+    def serve_websocket(self, *, screen):
         self.close_connection = True
         protocol = WSConnection(ConnectionType.SERVER)
         try:
@@ -369,6 +525,9 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(400)
             return
         controller = self.server.controller
+        attach = controller.attach_screen if screen else controller.attach
+        detach = controller.detach_screen if screen else controller.detach
+        frames = ScreenFrames() if screen else None
         fragments = []
         size = 0
         authorized = False
@@ -412,12 +571,19 @@ class Handler(BaseHTTPRequestHandler):
                         authorized = (message.get("type") == "auth"
                                       and isinstance(token, str)
                                       and re.fullmatch(r"[A-Za-z0-9_-]{43}", token)
-                                      and controller.attach(token, self.client_address[0], self.connection))
+                                      and attach(token, self.client_address[0], self.connection))
                         if not authorized:
                             self.wfile.write(protocol.send(CloseConnection(code=4001)))
                             return
-                        response = {"type": "ready", "computer": socket.gethostname(),
-                                    "focus": controller.focus_state()}
+                        response = ({"type": "screen-ready"} if screen else {
+                            "type": "ready", "computer": socket.gethostname(),
+                            "focus": controller.focus_state(), "screen": controller.screen_shared(),
+                        })
+                    elif screen:
+                        if message.get("type") != "frame" or not self.send_screen_frame(protocol, frames):
+                            return
+                        deadline = monotonic() + 6
+                        continue
                     else:
                         response = controller.receive(message, self.connection)
                     deadline = monotonic() + 6
@@ -431,7 +597,7 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError, RecursionError, RemoteProtocolError, LocalProtocolError):
             pass
         finally:
-            controller.detach(self.connection)
+            detach(self.connection)
 
 
 def start_server(controller):

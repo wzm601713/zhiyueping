@@ -132,13 +132,16 @@ get_cursor = bind(user32, "GetCursorPos", win.BOOL, ctypes.POINTER(win.POINT))
 
 class TrayIcon:
     CALLBACK_MESSAGE = 0x8001
-    NIM_ADD, NIM_DELETE, NIM_SETFOCUS, NIM_SETVERSION = 0, 2, 3, 4
-    OPEN, EXIT = 1, 2
+    NIM_ADD, NIM_MODIFY, NIM_DELETE, NIM_SETFOCUS, NIM_SETVERSION = 0, 1, 2, 3, 4
+    OPEN, EXIT, STOP_SHARING = 1, 2, 3
 
-    def __init__(self, root, icon_path, on_show, on_exit):
+    def __init__(self, root, icon_path, on_show, on_exit, on_stop_sharing, is_sharing):
         self.root = root
         self.on_show = on_show
         self.on_exit = on_exit
+        self.on_stop_sharing = on_stop_sharing
+        self.is_sharing = is_sharing
+        self.sharing = False
         self.available = False
         self.version_four = False
         self.events = deque()
@@ -166,6 +169,13 @@ class TrayIcon:
             self.data.version = 4
             self.version_four = bool(notify(self.NIM_SETVERSION, ctypes.byref(self.data)))
         return self.available
+
+    def set_sharing(self, enabled):
+        if self.sharing != enabled:
+            self.sharing = enabled
+            self.data.tip = f"{TITLE} · 屏幕共享已开启" if enabled else TITLE
+            if self.available:
+                notify(self.NIM_MODIFY, ctypes.byref(self.data))
 
     def on_message(self, window, message, wparam, lparam, _id, _data):
         if message == self.CALLBACK_MESSAGE:
@@ -209,6 +219,8 @@ class TrayIcon:
             return
         try:
             append_menu(menu, 0, self.OPEN, "打开手机触控板")
+            if self.is_sharing():
+                append_menu(menu, 0, self.STOP_SHARING, "停止屏幕共享")
             append_menu(menu, 0x0800, 0, None)  # MF_SEPARATOR
             append_menu(menu, 0, self.EXIT, "退出程序")
             set_foreground(self.window)
@@ -221,6 +233,8 @@ class TrayIcon:
             self.on_show()
         elif selected == self.EXIT:
             self.on_exit()
+        elif selected == self.STOP_SHARING:
+            self.on_stop_sharing()
         else:
             notify(self.NIM_SETFOCUS, ctypes.byref(self.data))
 

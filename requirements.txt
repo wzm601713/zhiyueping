@@ -2,3 +2,4 @@ qrcode==8.2
 wsproto==1.2.0
 h11==0.16.0
 comtypes==1.5.0
+Pillow==13.0.0

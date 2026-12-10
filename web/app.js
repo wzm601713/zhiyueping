@@ -117,6 +117,7 @@ function notify(text) {
 
 function enableControls(enabled) {
   online = enabled;
+  if (!enabled) remoteDesktop.update(false, null);
   for (const button of controls) button.disabled = !enabled;
   disconnect.disabled = !enabled;
   trackpad.setAttribute("aria-disabled", String(!enabled));
@@ -184,6 +185,7 @@ function connect() {
       linkedCode = "";
       setStatus(`已连接 · ${message.computer}`, true);
       enableControls(true);
+      remoteDesktop.update(message.screen === true, token);
       applyPcFocus(message.focus);
       return;
     }
@@ -195,7 +197,11 @@ function connect() {
       if (!pendingText.size) window.clearTimeout(textTimer);
       if (message.status !== "sent") textIssue(message.status);
     }
+    if (message.type === "desktop-error" || message.type === "desktop-unavailable") {
+      remoteDesktop.feedback("Windows 桌面暂时无法接收操作。");
+    }
     if (message.type === "pong") {
+      remoteDesktop.update(message.screen === true, token);
       applyPcFocus(message.focus);
       if (mode === "drag" && message.revision === revision && !message.drag) {
         setMode("move", false);
@@ -222,7 +228,7 @@ function connect() {
       scheduleReconnect();
       return;
     }
-    if (online) send({type: "ping", drag: mode === "drag", revision});
+    if (online) send({type: "ping", drag: mode === "drag", revision, desktopHeld: Boolean(remoteDesktop.held)});
   }, 250);
 }
 
@@ -266,13 +272,18 @@ function textIssue(status) {
     partial: "输入可能中断，请检查电脑当前输入框。",
     invalid: "部分内容无法输入到电脑。",
   };
-  resetDraft();
-  setTextStatus(descriptions[status] || "输入未获确认，请检查电脑当前输入框。", true);
+  const message = descriptions[status] || "输入未获确认，请检查电脑当前输入框。";
+  if (remoteDesktop.visible) {
+    remoteDesktop.feedback(message);
+  } else {
+    resetDraft();
+    setTextStatus(message, true);
+  }
 }
 
-function liveEdit(edit) {
+function liveEdit(edit, type = "text") {
   const id = ++textSerial;
-  if (!online || !send({type: "text", id, ...edit})) {
+  if (!online || !send({type, id, ...edit})) {
     textIssue("unknown");
     return false;
   }
@@ -329,7 +340,7 @@ function applyPcFocus(state) {
   pcFocus = next;
   if (changed) {
     if (!composer.hidden) resetDraft();
-    if (online && next.editable && composer.hidden && mode !== "drag") {
+    if (online && next.editable && composer.hidden && mode !== "drag" && !remoteDesktop.visible) {
       setComposer(true, {activate: false, automatic: true});
     } else if (!next.editable && automaticComposer) {
       setComposer(false);
@@ -672,6 +683,20 @@ trackpad.addEventListener("keydown", (event) => {
     event.preventDefault();
     if (!event.repeat) clickButton(event.key === "F10" ? "right" : "left");
   }
+});
+
+const remoteDesktop = new RemoteDesktop({
+  send: (actions) => send({type: "desktop", actions}),
+  typeText: (edit) => liveEdit(edit, "desktop-text"),
+  onView: (visible) => {
+    if (visible) {
+      setMode("move");
+      resetGesture();
+      setComposer(false);
+    }
+    controlView.hidden = visible || !pairView.hidden;
+    shell.classList.toggle("desktop-visible", visible);
+  },
 });
 
 window.addEventListener("hashchange", readPairingLink);

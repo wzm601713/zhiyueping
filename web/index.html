@@ -8,6 +8,7 @@
   <meta name="theme-color" content="#101b1b" media="(prefers-color-scheme: dark)">
   <title>手机触控板</title>
   <link rel="stylesheet" href="/style.css">
+  <script src="/desktop.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -20,9 +21,12 @@
           <p class="connection" role="status" id="connection">等待配对</p>
         </div>
       </div>
-      <button type="button" class="glass settings-button" id="settings" aria-label="设置" hidden>
-        <span aria-hidden="true" class="glyph icon-settings"></span>
-      </button>
+      <div class="mast-actions">
+        <button type="button" class="glass toolbar-button" id="open-desktop" hidden>远程桌面</button>
+        <button type="button" class="glass settings-button" id="settings" aria-label="设置" hidden>
+          <span aria-hidden="true" class="glyph icon-settings"></span>
+        </button>
+      </div>
     </header>
 
     <section id="pair-view" class="pair-view surface" aria-labelledby="pair-title">
@@ -41,6 +45,25 @@
         <p id="pair-error" class="error" role="alert" hidden></p>
         <button type="submit" class="primary" id="pair-submit">配对并连接</button>
       </form>
+    </section>
+    <section class="remote-view" id="remote-view" aria-labelledby="remote-title" hidden>
+      <header class="remote-toolbar">
+        <div>
+          <h2 id="remote-title">远程桌面</h2>
+          <p class="remote-status" id="remote-status" role="status">正在连接画面…</p>
+        </div>
+        <div class="remote-actions">
+          <button type="button" class="glass toolbar-button" id="remote-keyboard">键盘</button>
+          <button type="button" class="glass toolbar-button" id="remote-fullscreen">全屏</button>
+          <button type="button" class="glass toolbar-button" id="remote-back">触控板</button>
+        </div>
+      </header>
+      <div class="remote-stage surface" id="remote-stage">
+        <p id="remote-placeholder">正在等待被控电脑画面…</p>
+        <canvas id="remote-canvas" aria-label="被控电脑的主屏幕画面" hidden></canvas>
+        <textarea class="remote-keys" id="remote-keys" rows="1" autocomplete="off"
+          autocapitalize="off" aria-label="远程键盘，按 Shift 加 Esc 释放" tabindex="-1"></textarea>
+      </div>
     </section>
 
     <section id="control-view" class="control-view" aria-label="鼠标和键盘控制" hidden>

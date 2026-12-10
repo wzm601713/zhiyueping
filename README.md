@@ -1,6 +1,15 @@
 # PhonePad 手机触控板
 
-用 iPhone 或安卓手机在同一局域网内控制 Windows 电脑。手机浏览器可以移动光标、点击、双指滚动和拖拽，也能用手机输入法实时打字、退格和听写。
+用手机或另一台电脑的浏览器，在同一局域网内控制 Windows 电脑。手机可以当触控板和键盘，另一台电脑可以查看并操作共享的 Windows 桌面。
+
+## 远程桌面
+
+1. 在被控电脑上运行 PhonePad，点「开启屏幕共享」。共享的是 Windows 主屏幕，这一步会为远程设备生成新的配对码。
+2. 在同一局域网的另一台电脑上打开完整链接，点「配对并连接」。浏览器会打开远程桌面，也可以手动点「远程桌面」。
+3. 在画面内移动、点击、拖拽或滚动即操作被控电脑。点画面或「键盘」后可打字和使用常见快捷键。按 Shift + Esc 可释放键盘焦点。
+4. 在被控电脑窗口或系统托盘的右键菜单选择「停止屏幕共享」，立即撤销当前设备的画面和控制权限。
+
+共享默认关闭，每次使用时需要在被控端开启。画面通过局域网 WebSocket 传输，请在可信的局域网使用。Windows 锁屏和安全桌面会限制画面采集与输入。
 
 ## 连接手机
 
@@ -32,7 +41,7 @@ py -3.12 main.py
 ```powershell
 py -3.12 -m pip install pyinstaller==6.11.1
 py -3.12 -c "import os; from pathlib import Path; from comtypes.client import GetModule; GetModule(str(Path(os.environ['SystemRoot']) / 'System32' / 'UIAutomationCore.dll'))"
-py -3.12 -m PyInstaller --onedir --windowed --exclude-module PIL --exclude-module numpy --hidden-import comtypes.gen.UIAutomationClient --name PhonePad --icon phonepad.ico --add-data 'web;web' --add-data 'phonepad.ico;.' main.py
+py -3.12 -m PyInstaller --onedir --windowed --exclude-module numpy --hidden-import comtypes.gen.UIAutomationClient --hidden-import PIL.JpegImagePlugin --name PhonePad --icon phonepad.ico --add-data 'web;web' --add-data 'phonepad.ico;.' main.py
 ```
 
 打包后，运行 `dist\PhonePad\PhonePad.exe`。请把相邻的 `_internal` 文件夹和程序放在一起。
