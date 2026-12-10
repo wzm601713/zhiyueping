@@ -7,6 +7,32 @@ const desktopSpecialKeys = new Set([
 const desktopShortcutKeys = /^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-2])|Space|Semicolon|Equal|Comma|Minus|Period|Slash|Backquote|BracketLeft|Backslash|BracketRight|Quote)$/;
 const desktopButtons = [["left", 1], ["right", 2], ["middle", 4]];
 const desktopInputAnchor = "\u200b";
+const clampDesktop = (value, min, max) => Math.max(min, Math.min(max, value));
+
+function bindDesktopButton(button, activate) {
+  let touchStart;
+  let touchActivatedAt = -Infinity;
+  button.addEventListener("touchstart", (event) => {
+    touchStart = event.touches.length === 1 ? event.changedTouches[0] : null;
+  }, {passive: true});
+  button.addEventListener("touchcancel", () => { touchStart = null; });
+  button.addEventListener("touchend", (event) => {
+    const start = touchStart;
+    touchStart = null;
+    if (!start || button.disabled || event.touches.length) return;
+    const end = Array.from(event.changedTouches).find((touch) => touch.identifier === start.identifier);
+    if (!end || Math.hypot(end.clientX - start.clientX, end.clientY - start.clientY) > 14) return;
+    if (!button.contains(document.elementFromPoint(end.clientX, end.clientY))) return;
+    if (event.cancelable) event.preventDefault();
+    touchActivatedAt = performance.now();
+    activate();
+  }, {passive: false});
+  button.addEventListener("click", (event) => {
+    const touchClick = event.pointerType === "touch" || event.sourceCapabilities?.firesTouchEvents
+      || (!event.pointerType && event.detail > 0);
+    if (!touchClick || performance.now() - touchActivatedAt > 450) activate();
+  });
+}
 
 class RemoteDesktop {
   constructor({send, typeText, onView}) {
@@ -15,6 +41,7 @@ class RemoteDesktop {
     this.onView = onView;
     this.view = document.getElementById("remote-view");
     this.stage = document.getElementById("remote-stage");
+    this.viewport = document.getElementById("remote-viewport");
     this.canvas = document.getElementById("remote-canvas");
     this.keyboard = document.getElementById("remote-keys");
     this.status = document.getElementById("remote-status");
@@ -24,11 +51,16 @@ class RemoteDesktop {
     this.fullscreenButton = document.getElementById("remote-fullscreen");
     this.fullscreenTools = document.getElementById("remote-floating");
     this.fullscreenExit = document.getElementById("remote-fullscreen-exit");
+    this.fitButton = document.getElementById("remote-fullscreen-fit");
     this.keyButtons = [this.keyButton, document.getElementById("remote-fullscreen-keys")];
     this.enabled = false;
     this.visible = false;
     this.immersive = false;
     this.nativeFullscreen = false;
+    this.rotated = false;
+    this.zoom = 1;
+    this.pan = {x: 0, y: 0};
+    this.touches = new Map();
     this.ready = false;
     this.held = 0;
     this.retryDelay = 400;
@@ -38,7 +70,8 @@ class RemoteDesktop {
     this.openButton.addEventListener("click", () => this.open());
     document.getElementById("remote-back").addEventListener("click", () => this.hide());
     this.fullscreenButton.addEventListener("click", () => this.enterFullscreen());
-    this.fullscreenExit.addEventListener("click", () => this.leaveFullscreen());
+    bindDesktopButton(this.fullscreenExit, () => this.leaveFullscreen());
+    bindDesktopButton(this.fitButton, () => this.setZoom(1, 0, 0));
     document.addEventListener("fullscreenchange", () => this.fullscreenChanged());
     document.addEventListener("keydown", (event) => {
       if (this.immersive && !event.defaultPrevented && event.key === "Escape") this.leaveFullscreen();
@@ -47,12 +80,13 @@ class RemoteDesktop {
     window.addEventListener("resize", resize);
     window.visualViewport?.addEventListener("resize", resize);
     window.visualViewport?.addEventListener("scroll", resize);
+    screen.orientation?.addEventListener?.("change", resize);
     for (const button of this.keyButtons) {
       button.setAttribute("aria-pressed", "false");
       button.addEventListener("pointerdown", (event) => {
         if (document.activeElement === this.keyboard) event.preventDefault();
       });
-      button.addEventListener("click", () => {
+      bindDesktopButton(button, () => {
         if (document.activeElement === this.keyboard) {
           this.keyboard.blur();
           button.focus({preventScroll: true});
@@ -63,26 +97,33 @@ class RemoteDesktop {
     }
     this.canvas.addEventListener("contextmenu", (event) => event.preventDefault());
     this.canvas.addEventListener("pointerdown", (event) => {
-      if (!this.ready) return;
+      if (!this.ready || this.isFullscreenTouch(event)) return;
       event.preventDefault();
       if (event.pointerType === "mouse") this.focusKeyboard();
       this.canvas.setPointerCapture(event.pointerId);
       this.flushPointer(event);
     });
     this.canvas.addEventListener("pointermove", (event) => {
-      if (!this.ready) return;
+      if (!this.ready || this.isFullscreenTouch(event)) return;
       if ((event.buttons & 7) !== this.held) {
         this.flushPointer(event);
       } else {
-        this.position = this.point(event);
-        if (!this.pointerFrame) {
-          this.pointerFrame = requestAnimationFrame(() => this.flushPointer());
-        }
+        this.queuePointer(event);
       }
     });
-    this.canvas.addEventListener("pointerup", (event) => this.flushPointer(event));
+    this.canvas.addEventListener("pointerup", (event) => {
+      if (!this.isFullscreenTouch(event)) this.flushPointer(event);
+    });
     for (const event of ["pointercancel", "lostpointercapture"]) {
-      this.canvas.addEventListener(event, () => this.releasePointer());
+      this.canvas.addEventListener(event, (pointer) => {
+        if (!this.isFullscreenTouch(pointer)) this.releasePointer();
+      });
+    }
+    this.viewport.addEventListener("pointerdown", (event) => this.touchDown(event));
+    this.viewport.addEventListener("pointermove", (event) => this.touchMove(event));
+    this.viewport.addEventListener("pointerup", (event) => this.touchEnd(event, false));
+    for (const event of ["pointercancel", "lostpointercapture"]) {
+      this.viewport.addEventListener(event, (pointer) => this.touchEnd(pointer, true));
     }
     this.canvas.addEventListener("wheel", (event) => this.wheel(event), {passive: false});
     this.keyboard.addEventListener("focus", () => {
@@ -104,7 +145,7 @@ class RemoteDesktop {
       if (!event.isComposing && !this.composing) this.commitText(event.inputType);
     });
     window.addEventListener("blur", () => {
-      this.releasePointer();
+      this.cancelTouches();
       this.keyboard.blur();
     });
   }
@@ -127,34 +168,58 @@ class RemoteDesktop {
     this.connect();
   }
 
-  enterFullscreen() {
+  async enterFullscreen() {
     if (!this.visible || this.immersive) return;
+    const intent = {};
+    this.fullscreenIntent = intent;
     this.immersive = true;
+    this.mobileFullscreen = matchMedia("(pointer: coarse)").matches;
+    this.cancelTouches();
     this.stage.classList.add("is-immersive");
+    this.stage.classList.toggle("is-mobile-fullscreen", this.mobileFullscreen);
     document.documentElement.classList.add("remote-page-fullscreen");
     this.fullscreenTools.hidden = false;
     this.resizeFullscreen();
     this.fullscreenExit.focus({preventScroll: true});
     if (document.fullscreenEnabled && this.stage.requestFullscreen) {
-      this.stage.requestFullscreen({navigationUI: "hide"}).then(() => {
-        if (!this.immersive && document.fullscreenElement === this.stage) {
-          document.exitFullscreen().catch(() => {});
+      try { await this.stage.requestFullscreen({navigationUI: "hide"}); }
+      catch { /* The page already uses the visible viewport. */ }
+    }
+    if (this.fullscreenIntent !== intent) {
+      if (!this.immersive && document.fullscreenElement === this.stage) {
+        document.exitFullscreen().catch(() => {});
+      }
+      return;
+    }
+    if (this.mobileFullscreen && screen.orientation?.lock) {
+      try {
+        await screen.orientation.lock("landscape");
+        if (!this.immersive) {
+          screen.orientation.unlock?.();
+        } else if (this.fullscreenIntent === intent) {
+          this.orientationLocked = true;
+          this.resizeFullscreen();
         }
-      }).catch(() => {
-        // The stage already fills the visible page when native fullscreen is unavailable.
-      });
+      } catch { /* Rotate the layout when the browser keeps the device in portrait. */ }
     }
   }
 
   leaveFullscreen(restoreFocus = true) {
     if (!this.immersive) return;
-    this.releasePointer();
+    this.cancelTouches();
     this.immersive = false;
+    this.fullscreenIntent = null;
     this.nativeFullscreen = false;
+    this.rotated = false;
     this.keyboard.blur();
     this.fullscreenTools.hidden = true;
-    this.stage.classList.remove("is-immersive");
+    this.stage.classList.remove("is-immersive", "is-rotated", "is-mobile-fullscreen");
+    this.setZoom(1, 0, 0);
     document.documentElement.classList.remove("remote-page-fullscreen");
+    if (this.orientationLocked) {
+      screen.orientation.unlock?.();
+      this.orientationLocked = false;
+    }
     if (document.fullscreenElement === this.stage) document.exitFullscreen().catch(() => {});
     if (restoreFocus && this.visible) this.fullscreenButton.focus({preventScroll: true});
   }
@@ -169,17 +234,26 @@ class RemoteDesktop {
   }
 
   resizeFullscreen() {
+    if (!this.immersive) return;
     const viewport = window.visualViewport;
-    if (!this.immersive || !viewport) return;
-    this.stage.style.setProperty("--remote-screen-top", `${viewport.offsetTop}px`);
-    this.stage.style.setProperty("--remote-screen-left", `${viewport.offsetLeft}px`);
-    this.stage.style.setProperty("--remote-screen-width", `${viewport.width}px`);
-    this.stage.style.setProperty("--remote-screen-height", `${viewport.height}px`);
+    const orientation = screen.orientation?.type;
+    const portrait = orientation ? orientation.startsWith("portrait")
+      : typeof window.orientation === "number" ? window.orientation % 180 === 0
+        : innerHeight > innerWidth;
+    const rotated = this.mobileFullscreen && portrait;
+    if (rotated !== this.rotated) this.cancelTouches();
+    this.rotated = rotated;
+    this.stage.classList.toggle("is-rotated", rotated);
+    this.stage.style.setProperty("--remote-screen-top", `${viewport?.offsetTop ?? 0}px`);
+    this.stage.style.setProperty("--remote-screen-left", `${viewport?.offsetLeft ?? 0}px`);
+    this.stage.style.setProperty("--remote-screen-width", `${viewport?.width ?? innerWidth}px`);
+    this.stage.style.setProperty("--remote-screen-height", `${viewport?.height ?? innerHeight}px`);
+    if (this.ready) this.setZoom(this.zoom, this.pan.x, this.pan.y);
   }
 
   hide() {
     if (!this.visible) return;
-    this.releasePointer();
+    this.cancelTouches();
     this.visible = false;
     this.leaveFullscreen(false);
     this.keyboard.blur();
@@ -213,7 +287,7 @@ class RemoteDesktop {
   }
 
   waitForFrame(text) {
-    this.releasePointer();
+    this.cancelTouches();
     this.keyboard.blur();
     this.clearFrame();
     this.placeholder.textContent = text;
@@ -276,7 +350,8 @@ class RemoteDesktop {
       image.src = source;
       await image.decode();
       if (this.stream !== ws) return;
-      if (this.canvas.width !== image.naturalWidth || this.canvas.height !== image.naturalHeight) {
+      const sizeChanged = this.canvas.width !== image.naturalWidth || this.canvas.height !== image.naturalHeight;
+      if (sizeChanged) {
         this.canvas.width = image.naturalWidth;
         this.canvas.height = image.naturalHeight;
       }
@@ -288,6 +363,7 @@ class RemoteDesktop {
         this.updateKeyboardButtons();
         this.showStatus("画面已连接 · 点画面开始操作");
       }
+      if (sizeChanged && this.immersive) this.setZoom(this.zoom, this.pan.x, this.pan.y);
     } finally {
       URL.revokeObjectURL(source);
     }
@@ -299,11 +375,108 @@ class RemoteDesktop {
     this.responseTimer = setTimeout(() => ws.close(), 5000);
   }
 
-  point(event) {
-    const rect = this.canvas.getBoundingClientRect();
-    const position = (value, length) => Math.round(Math.max(0, Math.min(1, value / length)) * 65535);
-    return ["position", position(event.clientX - rect.left, rect.width),
-      position(event.clientY - rect.top, rect.height)];
+  localPoint(event, element) {
+    const rect = element.getBoundingClientRect();
+    return this.rotated
+      ? {x: event.clientY - rect.top, y: rect.right - event.clientX, width: rect.height, height: rect.width}
+      : {x: event.clientX - rect.left, y: event.clientY - rect.top, width: rect.width, height: rect.height};
+  }
+
+  point(event, clampToImage = true) {
+    const {x, y, width, height} = this.localPoint(event, this.canvas);
+    if (!clampToImage && (x < 0 || x > width || y < 0 || y > height)) return null;
+    return ["position", Math.round(clampDesktop(x / width, 0, 1) * 65535),
+      Math.round(clampDesktop(y / height, 0, 1) * 65535)];
+  }
+
+  setZoom(scale, x, y) {
+    this.zoom = clampDesktop(scale, 1, 6);
+    const limit = (size, viewport) => Math.max(0, (size * this.zoom - viewport) / 2);
+    const limitX = limit(this.canvas.offsetWidth, this.viewport.clientWidth);
+    const limitY = limit(this.canvas.offsetHeight, this.viewport.clientHeight);
+    this.pan = {x: clampDesktop(x, -limitX, limitX), y: clampDesktop(y, -limitY, limitY)};
+    this.canvas.style.setProperty("--desktop-scale", String(this.zoom));
+    this.canvas.style.setProperty("--desktop-pan-x", `${this.pan.x}px`);
+    this.canvas.style.setProperty("--desktop-pan-y", `${this.pan.y}px`);
+    if (this.fitButton.disabled !== (this.zoom === 1)) this.fitButton.disabled = this.zoom === 1;
+  }
+
+  isFullscreenTouch(event) {
+    return this.immersive && event.pointerType === "touch";
+  }
+
+  touchDown(event) {
+    if (!this.ready || !this.isFullscreenTouch(event)) return;
+    event.preventDefault();
+    this.viewport.setPointerCapture(event.pointerId);
+    this.touches.set(event.pointerId, event);
+    if (this.touches.size === 1) {
+      this.touchMode = "pending";
+      this.touchStart = event;
+      this.touchTarget = this.point(event, false);
+    } else {
+      this.releasePointer();
+      this.touchMode = this.touches.size === 2 ? "view" : "blocked";
+      this.pinch = this.touchMode === "view"
+        ? {...this.measureTouch(), zoom: this.zoom, pan: this.pan}
+        : null;
+    }
+  }
+
+  measureTouch() {
+    const [a, b] = this.touches.values();
+    const center = this.localPoint({
+      clientX: (a.clientX + b.clientX) / 2,
+      clientY: (a.clientY + b.clientY) / 2,
+    }, this.viewport);
+    return {
+      x: center.x - center.width / 2,
+      y: center.y - center.height / 2,
+      distance: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)),
+    };
+  }
+
+  touchMove(event) {
+    if (!this.touches.has(event.pointerId)) return;
+    this.touches.set(event.pointerId, event);
+    if (this.touchMode === "view") {
+      const current = this.measureTouch();
+      const scale = clampDesktop(this.pinch.zoom * current.distance / this.pinch.distance, 1, 6);
+      const factor = scale / this.pinch.zoom;
+      this.setZoom(scale, current.x + (this.pinch.pan.x - this.pinch.x) * factor,
+        current.y + (this.pinch.pan.y - this.pinch.y) * factor);
+    } else if (this.touchMode === "pending" && this.touchTarget
+      && Math.hypot(event.clientX - this.touchStart.clientX, event.clientY - this.touchStart.clientY) >= 6) {
+      this.touchMode = "drag";
+      this.held = 1;
+      this.send([this.touchTarget, ["button", "left", true], this.point(event)]);
+    } else if (this.touchMode === "drag") {
+      this.queuePointer(event);
+    }
+  }
+
+  touchEnd(event, cancelled) {
+    if (!this.touches.delete(event.pointerId)) return;
+    if (this.touchMode === "drag" && !cancelled) {
+      this.flushPointer({clientX: event.clientX, clientY: event.clientY, buttons: 0});
+    } else if (!cancelled && this.touchMode === "pending" && this.touchTarget) {
+      this.send([this.touchTarget, ["button", "left", true], ["button", "left", false]]);
+    }
+    if (cancelled) this.releasePointer();
+    this.touchMode = this.touches.size ? "blocked" : null;
+    this.pinch = null;
+  }
+
+  cancelTouches() {
+    this.touches.clear();
+    this.touchMode = null;
+    this.pinch = null;
+    this.releasePointer();
+  }
+
+  queuePointer(event) {
+    this.position = this.point(event);
+    if (!this.pointerFrame) this.pointerFrame = requestAnimationFrame(() => this.flushPointer());
   }
 
   flushPointer(event) {
