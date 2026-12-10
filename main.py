@@ -1,0 +1,316 @@
+from pathlib import Path
+from threading import Thread
+import ctypes
+import sys
+import tkinter as tk
+from tkinter import messagebox, ttk
+import winreg
+
+import qrcode
+
+from host import Controller, local_addresses, start_server
+from mouse_input import WindowsMouse
+from text_focus import WindowsTextFocus
+from windows_desktop import APP_ID, TITLE, TrayIcon, close_handle, set_foreground, set_startup, startup_enabled, take_instance
+
+
+LIGHT = {
+    "background": "#edf3f1", "card": "#f9fcfa", "panel": "#deeee8",
+    "ink": "#142725", "muted": "#465c56", "accent": "#10645a",
+    "active": "#cae7dd", "warning": "#8e3a21",
+}
+DARK = {
+    "background": "#101b1b", "card": "#192926", "panel": "#213c35",
+    "ink": "#edf9f4", "muted": "#adc5bd", "accent": "#9ce6d0",
+    "active": "#30564b", "warning": "#ffb5a3",
+}
+
+
+def system_palette():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, (
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+        )) as key:
+            light = winreg.QueryValueEx(key, "AppsUseLightTheme")[0]
+            return LIGHT if light else DARK
+    except OSError:
+        return LIGHT
+
+
+def qr_image(value, scale):
+    qr = qrcode.QRCode(border=4)
+    qr.add_data(value)
+    qr.make(fit=True)
+    matrix = qr.get_matrix()
+    cell = max(3, round(5 * scale))
+    size = len(matrix) * cell
+    photo = tk.PhotoImage(width=size, height=size)
+    photo.put("#ffffff", to=(0, 0, size, size))
+    for row, modules in enumerate(matrix):
+        for column, dark in enumerate(modules):
+            if dark:
+                photo.put("#122521", to=(column * cell, row * cell, (column + 1) * cell, (row + 1) * cell))
+    return photo
+
+
+class Desktop:
+    def __init__(self, root, controller, server):
+        self.root = root
+        self.controller = controller
+        self.server = server
+        self.scale = root.winfo_fpixels("1i") / 96
+        self.palette = system_palette()
+        self.addresses = []
+        self.selected_address = ""
+        self.copy_after = None
+        self.status_value = None
+        self.qr_photo = None
+        self.tray = None
+        self.exiting = False
+        self.address = tk.StringVar()
+        self.configure_style()
+        root.title(TITLE)
+        root.minsize(round(690 * self.scale), round(407 * self.scale))
+        initial_width = round(720 * self.scale)
+        initial_height = round(448 * self.scale)
+        root.geometry(f"{initial_width}x{initial_height}")
+        root.configure(bg=self.palette["background"])
+        root.protocol("WM_DELETE_WINDOW", self.hide)
+
+        icon = Path(__file__).with_name("phonepad.ico")
+        if icon.exists():
+            root.iconbitmap(default=str(icon))
+
+        frame = ttk.Frame(root, padding=(24, 20, 24, 16))
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="手机触控板", style="Title.TLabel").pack(anchor="w")
+        self.status = ttk.Label(frame, style="Status.TLabel")
+        self.status.pack(anchor="w", pady=(4, 14))
+
+        card = ttk.Frame(frame, style="Card.TFrame", padding=15)
+        card.pack(fill="both", expand=True)
+        card.columnconfigure(1, weight=1)
+        card.rowconfigure(0, weight=1)
+        qr_box = ttk.Frame(card, style="Card.TFrame", width=round(204 * self.scale))
+        qr_box.grid(row=0, column=0, padx=(0, 14), sticky="nsew")
+        qr_box.pack_propagate(False)
+        self.qr = ttk.Label(qr_box, style="Card.TLabel", anchor="center")
+        self.qr.pack(fill="both", expand=True)
+        content = ttk.Frame(card, style="Card.TFrame")
+        content.grid(row=0, column=1, sticky="ew")
+
+        ttk.Label(content, text="扫码或打开完整链接，手机会自动填好配对码。", style="Card.TLabel").pack(anchor="w")
+        address_row = ttk.Frame(content, style="Card.TFrame")
+        address_row.pack(fill="x", pady=(8, 16))
+        self.address_box = ttk.Combobox(
+            address_row, textvariable=self.address, state="readonly", width=36,
+            font=("Consolas", 9),
+        )
+        self.address_box.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.address_box.bind("<<ComboboxSelected>>", self.select_address)
+        self.copy = ttk.Button(address_row, text="复制链接", width=8, command=self.copy_address)
+        self.copy.pack(side="right")
+
+        ttk.Label(content, text="一次性配对码", style="Muted.Card.TLabel").pack(anchor="w")
+        self.code = ttk.Label(content, style="Code.TLabel", anchor="center", padding=(13, 5))
+        self.code.pack(anchor="w", pady=(4, 0))
+
+        footer = ttk.Frame(frame)
+        footer.pack(fill="x", pady=(13, 0))
+        self.refresh = ttk.Button(footer, text="刷新地址", command=self.refresh_addresses)
+        self.refresh.pack(side="left")
+        ttk.Button(footer, text="退出程序", command=self.exit).pack(side="left", padx=(8, 0))
+        self.action = ttk.Button(footer, text="刷新配对码", command=self.reset_pairing)
+        self.action.pack(side="right")
+
+        preferences = ttk.Frame(frame)
+        preferences.pack(fill="x", pady=(9, 0))
+        self.autostart = tk.BooleanVar()
+        startup = ttk.Checkbutton(
+            preferences, text="登录 Windows 时自动启动", variable=self.autostart,
+            command=self.toggle_startup,
+        )
+        startup.pack(side="left")
+        try:
+            self.autostart.set(startup_enabled())
+        except OSError:
+            startup.state(["disabled"])
+        ttk.Label(preferences, text="关闭窗口后在系统托盘运行", style="Status.TLabel").pack(side="right")
+
+        self.refresh_addresses()
+        self.update_status()
+        try:
+            self.tray = TrayIcon(root, icon, self.show, self.exit)
+        except OSError:
+            pass
+
+    def configure_style(self):
+        p = self.palette
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        style.configure(".", background=p["background"], foreground=p["ink"], font=("Microsoft YaHei UI", 10))
+        style.configure("Title.TLabel", font=("Microsoft YaHei UI", 22, "bold"))
+        style.configure("Status.TLabel", foreground=p["muted"])
+        style.configure("Online.Status.TLabel", foreground=p["accent"])
+        style.configure("Warning.Status.TLabel", foreground=p["warning"])
+        style.configure("Card.TFrame", background=p["card"])
+        style.configure("Card.TLabel", background=p["card"])
+        style.configure("Muted.Card.TLabel", foreground=p["muted"])
+        style.configure("Code.TLabel", background=p["panel"], foreground=p["accent"], font=("Consolas", 24, "bold"))
+        style.configure("TButton", background=p["panel"], bordercolor=p["panel"], padding=(10, 7),
+                        focuscolor=p["accent"], lightcolor=p["panel"], darkcolor=p["panel"])
+        style.map("TButton", background=[("active", p["active"])],
+                  foreground=[("disabled", p["muted"])])
+        style.map("TCheckbutton", background=[("active", p["background"])],
+                  indicatorbackground=[("selected", p["accent"]), ("!selected", p["card"])])
+        style.configure("TCombobox", padding=(7, 5), arrowsize=13, arrowcolor=p["ink"],
+                        selectforeground=p["ink"], selectbackground=p["active"])
+        style.map("TCombobox", fieldbackground=[("readonly", p["card"])],
+                  foreground=[("readonly", p["ink"])])
+        self.root.option_add("*TCombobox*Listbox.background", p["card"])
+        self.root.option_add("*TCombobox*Listbox.foreground", p["ink"])
+
+    def refresh_addresses(self):
+        self.addresses = [f"http://{address}:{self.server.server_port}" for address in local_addresses()]
+        if self.selected_address not in self.addresses:
+            self.selected_address = next(iter(self.addresses), "")
+        self.update_pairing_links(*self.controller.snapshot())
+
+    def update_pairing_links(self, state, detail):
+        ready = state == "ready" and bool(self.addresses)
+        links = [f"{address}/#{detail}" for address in self.addresses] if ready else []
+        self.address_box.configure(values=links, state="readonly" if ready else "disabled")
+        self.address.set(f"{self.selected_address}/#{detail}" if ready else "")
+        self.copy.configure(state="normal" if ready else "disabled")
+        self.update_qr(state)
+
+    def select_address(self, _event):
+        index = self.address_box.current()
+        if 0 <= index < len(self.addresses):
+            self.selected_address = self.addresses[index]
+            self.update_qr("ready")
+
+    def update_qr(self, state):
+        url = self.address.get()
+        if url:
+            self.qr_photo = qr_image(url, self.scale)
+            self.qr.configure(image=self.qr_photo, text="")
+        else:
+            hint = {
+                "connected": "已有手机配对",
+                "away": "已有手机配对",
+                "locked": "请刷新配对码",
+            }.get(state, "请连接局域网")
+            self.qr.configure(image="", text=hint)
+            self.qr_photo = None
+
+    def copy_address(self):
+        self.update_pairing_links(*self.controller.snapshot())
+        link = self.address.get()
+        if not link:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(link)
+        self.copy.configure(text="已复制")
+        if self.copy_after:
+            self.root.after_cancel(self.copy_after)
+        self.copy_after = self.root.after(1200, self.reset_copy_label)
+
+    def reset_copy_label(self):
+        self.copy_after = None
+        self.copy.configure(text="复制链接")
+
+    def reset_pairing(self):
+        self.controller.revoke()
+
+    def update_status(self):
+        state, detail = self.controller.snapshot()
+        snapshot = (state, detail, bool(self.addresses))
+        if self.status_value != snapshot:
+            self.status_value = snapshot
+            status = {
+                "connected": f"已连接 · {detail}",
+                "away": "手机暂时离线，返回页面可重连",
+                "ready": "等待配对 · 手机和电脑须在同一局域网",
+                "locked": "配对尝试过多，请刷新配对码",
+            }[state]
+            if not self.addresses and state == "ready":
+                status = "未找到局域网地址，连上网络后点击「刷新地址」"
+            style = {
+                "connected": "Online.Status.TLabel",
+                "locked": "Warning.Status.TLabel",
+            }.get(state, "Status.TLabel")
+            self.status.configure(text=status, style=style)
+            self.code.configure(text=" ".join(detail) if state == "ready" else "— — — — — —")
+            self.update_pairing_links(state, detail)
+            self.action.configure(text="断开手机" if state in ("connected", "away") else "刷新配对码")
+        self.root.after(200, self.update_status)
+
+    def toggle_startup(self):
+        enabled = self.autostart.get()
+        try:
+            set_startup(enabled)
+        except OSError as error:
+            self.autostart.set(not enabled)
+            messagebox.showerror(TITLE, f"无法保存自动启动设置。\n{error}", parent=self.root)
+
+    def show(self):
+        self.refresh_addresses()
+        self.root.deiconify()
+        self.root.lift()
+        if self.tray:
+            set_foreground(self.tray.window)
+
+    def hide(self):
+        if self.tray and (self.tray.available or self.tray.add()):
+            self.root.withdraw()
+        else:
+            self.root.iconify()
+
+    def exit(self):
+        if self.exiting:
+            return
+        self.exiting = True
+        self.controller.revoke(closing=True)
+        if self.controller.text_focus:
+            self.controller.text_focus.stop.set()
+        if self.tray:
+            self.tray.close()
+        self.server.shutdown()
+        self.server.server_close()
+        self.root.destroy()
+
+
+def main():
+    start_in_tray = "--tray" in sys.argv[1:]
+    mutex = take_instance(show_existing=not start_in_tray)
+    if not mutex:
+        return
+    try:
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+    except AttributeError:
+        pass
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            text_focus = WindowsTextFocus()
+            controller = Controller(WindowsMouse(), text_focus)
+            server = start_server(controller)
+        except OSError as error:
+            messagebox.showerror(TITLE, f"无法启动局域网服务。\n{error}", parent=root)
+            root.destroy()
+            return
+        Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True).start()
+        text_focus.start(lambda: controller.snapshot()[0] == "connected")
+        desktop = Desktop(root, controller, server)
+        if not start_in_tray or not desktop.tray or not desktop.tray.available:
+            root.deiconify()
+        root.mainloop()
+    finally:
+        close_handle(mutex)
+
+
+if __name__ == "__main__":
+    main()

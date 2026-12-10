@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#edf3f1" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#101b1b" media="(prefers-color-scheme: dark)">
+  <title>手机触控板</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="masthead">
+      <div class="identity">
+        <span class="brand" aria-hidden="true"><span class="glyph icon-pointer"></span></span>
+        <div>
+          <h1>手机触控板</h1>
+          <p class="connection" role="status" id="connection">等待配对</p>
+        </div>
+      </div>
+      <button type="button" class="glass settings-button" id="settings" aria-label="设置" hidden>
+        <span aria-hidden="true" class="glyph icon-settings"></span>
+      </button>
+    </header>
+
+    <section id="pair-view" class="pair-view surface" aria-labelledby="pair-title">
+      <div class="pair-art" aria-hidden="true">
+        <span class="pair-halo"></span>
+        <span class="device computer"><i></i></span>
+        <span class="device phone"><i></i></span>
+      </div>
+      <form id="pair-form">
+        <h2 id="pair-title">连接电脑</h2>
+        <p class="description" id="code-hint">输入电脑上显示的 6 位配对码。</p>
+        <label for="code">配对码</label>
+        <input id="code" name="code" inputmode="numeric" autocomplete="off"
+          spellcheck="false" maxlength="6" pattern="[0-9]{6}" placeholder="000000" required
+          aria-describedby="code-hint pair-error">
+        <p id="pair-error" class="error" role="alert" hidden></p>
+        <button type="submit" class="primary" id="pair-submit">配对并连接</button>
+      </form>
+    </section>
+
+    <section id="control-view" class="control-view" aria-label="鼠标和键盘控制" hidden>
+      <div class="surface trackpad" id="trackpad" tabindex="0" role="group"
+        aria-label="触控区" aria-describedby="trackpad-guide keyboard-guide" aria-disabled="true">
+        <div class="pad-header">
+          <h2>触控区</h2>
+          <span class="pad-mode" id="pad-mode">移动光标</span>
+        </div>
+        <div class="pad-center" aria-hidden="true">
+          <div class="pad-reticle"><span class="glyph icon-pointer"></span></div>
+        </div>
+        <p class="pad-guide" id="trackpad-guide">单指移动 · 双指滚动</p>
+        <span class="sr-only" id="keyboard-guide">方向键移动光标，回车单击，上一页和下一页键滚动。</span>
+      </div>
+
+      <div class="controls" role="group" aria-label="触控板操作">
+        <button type="button" class="glass control" id="left" disabled>
+          <span class="glyph icon-mouse mouse-left" aria-hidden="true"></span>左键
+        </button>
+        <button type="button" class="glass control" id="right" disabled>
+          <span class="glyph icon-mouse mouse-right" aria-hidden="true"></span>右键
+        </button>
+        <button type="button" class="glass control" id="scroll" aria-pressed="false" disabled>
+          <span class="glyph icon-scroll" aria-hidden="true"></span>滚动
+        </button>
+        <button type="button" class="glass control" id="drag" aria-pressed="false" disabled>
+          <span class="glyph icon-drag" aria-hidden="true"></span>拖拽
+        </button>
+        <button type="button" class="glass control keyboard-toggle" id="keyboard"
+          aria-expanded="false" aria-controls="composer" disabled>
+          <span class="glyph icon-keyboard" aria-hidden="true"></span><span id="keyboard-label">键盘</span>
+        </button>
+      </div>
+      <section class="composer surface" id="composer" aria-labelledby="input-label" hidden>
+        <div class="composer-bar">
+          <label for="draft" id="input-label">实时输入</label>
+          <button type="button" class="glass" id="keyboard-close">收起</button>
+        </div>
+        <textarea id="draft" rows="2" maxlength="1025" inputmode="text" enterkeyhint="enter"
+          autocomplete="off" aria-describedby="input-hint"></textarea>
+        <p class="dictation-hint" id="input-hint">点输入区打开手机键盘，也可使用输入法听写。</p>
+        <p class="text-status" id="text-status" role="status" hidden></p>
+      </section>
+      <p class="notice" role="status" id="notice" hidden></p>
+    </section>
+  </main>
+
+  <dialog id="settings-panel" aria-labelledby="settings-title">
+    <form method="dialog" class="sheet">
+      <header>
+        <h2 id="settings-title">设置</h2>
+        <button class="glass close" type="submit" aria-label="关闭设置">×</button>
+      </header>
+      <div class="setting-row">
+        <label for="sensitivity">光标速度</label>
+        <output for="sensitivity" id="sensitivity-value">1.4×</output>
+        <input type="range" id="sensitivity" min="0.5" max="3" value="1.4" step="0.1">
+      </div>
+      <label class="setting-row setting-toggle">
+        <span>自然滚动</span>
+        <input type="checkbox" id="natural" checked>
+      </label>
+      <div class="gesture-help">
+        <p><strong>轻点</strong><span>单指左键，双指右键</span></p>
+        <p><strong>拖拽</strong><span>点按「拖拽」后滑动，再点一次松开</span></p>
+      </div>
+      <button type="button" class="glass disconnect" id="disconnect">断开连接</button>
+    </form>
+  </dialog>
+</body>
+</html>
