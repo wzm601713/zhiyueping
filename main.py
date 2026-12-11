@@ -122,7 +122,9 @@ class Desktop:
         content = ttk.Frame(card, style="Card.TFrame")
         content.grid(row=0, column=1, sticky="ew")
 
-        ttk.Label(content, text="扫码或打开完整链接，手机会自动填好配对码。", style="Card.TLabel").pack(anchor="w")
+        self.pair_hint = ttk.Label(content, text="扫码或打开完整链接，手机会自动填好配对码。",
+                                   style="Card.TLabel")
+        self.pair_hint.pack(anchor="w")
         address_row = ttk.Frame(content, style="Card.TFrame")
         address_row.pack(fill="x", pady=(8, 16))
         self.address_box = ttk.Combobox(
@@ -134,7 +136,8 @@ class Desktop:
         self.copy = ttk.Button(address_row, text="复制链接", width=8, command=self.copy_address)
         self.copy.pack(side="right")
 
-        ttk.Label(content, text="一次性配对码", style="Muted.Card.TLabel").pack(anchor="w")
+        self.code_label = ttk.Label(content, text="一次性配对码", style="Muted.Card.TLabel")
+        self.code_label.pack(anchor="w")
         self.code = ttk.Label(content, style="Code.TLabel", anchor="center", padding=(13, 5))
         self.code.pack(anchor="w", pady=(4, 0))
 
@@ -240,12 +243,12 @@ class Desktop:
 
     def start_relay(self, profile):
         ticket = token_urlsafe(32)
-        self.controller.set_transport(ticket)
+        self.controller.set_transport(ticket, account_mode=True)
         if self.relay:
             self.relay.close()
         self.relay_config = profile
         self.relay = RelayAgent(self.controller, self.server.server_port, profile.origin,
-                                profile.key, ticket, device=profile.device)
+                                profile.key, ticket, device=profile.device, account_mode=True)
         self.mode.set("public")
         self.refresh.pack_forget()
         self.relay_settings.pack(side="right")
@@ -271,8 +274,19 @@ class Desktop:
         account = ttk.Entry(frame, textvariable=username, width=40)
         account.pack(fill="x", pady=(4, 12))
         ttk.Label(frame, text="密码").pack(anchor="w")
-        ttk.Entry(frame, textvariable=password, show="•", width=40).pack(fill="x", pady=(4, 8))
-        hint = ttk.Label(frame, text=f"电脑名称 · {socket.gethostname()}", style="Status.TLabel")
+        password_row = ttk.Frame(frame)
+        password_row.pack(fill="x", pady=(4, 8))
+        password_entry = ttk.Entry(password_row, textvariable=password, show="•")
+        password_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+        def show_password(visible):
+            password_entry.configure(show="" if visible else "•")
+            password_button.configure(text="👁 隐藏" if visible else "👁 显示")
+
+        password_button = ttk.Button(password_row, text="👁 显示", width=8,
+                                     command=lambda: show_password(bool(password_entry.cget("show"))))
+        password_button.pack(side="right")
+        hint = ttk.Label(frame, text="登录绑定后，公网模式会自动共享桌面。", style="Status.TLabel")
         hint.pack(anchor="w")
         pending = False
         replies = SimpleQueue()
@@ -322,6 +336,7 @@ class Desktop:
             if not login or not secret:
                 hint.configure(text="请输入账号和密码。", style="Warning.Status.TLabel")
                 return
+            show_password(False)
             password.set("")
             pending = True
             submit.configure(state="disabled")
@@ -360,11 +375,11 @@ class Desktop:
 
     def pairing_link(self, address, code):
         if self.relay:
-            return f"{address}{PUBLIC_PATH}#{self.relay.device}.{code}"
+            return f"{address}{PUBLIC_PATH}#{self.relay.device}"
         return f"{address}/#{code}"
 
     def update_pairing_links(self, state, detail):
-        ready = state == "ready" and bool(self.addresses)
+        ready = bool(self.addresses) and (self.relay is not None or state == "ready")
         links = [self.pairing_link(address, detail) for address in self.addresses] if ready else []
         self.address_box.configure(values=links, state="readonly" if ready else "disabled")
         self.address.set(self.pairing_link(self.selected_address, detail) if ready else "")
@@ -414,7 +429,11 @@ class Desktop:
         self.controller.set_screen_share(not self.controller.screen_shared())
 
     def stop_screen_share(self):
-        self.controller.set_screen_share(False)
+        if self.relay:
+            self.mode.set("lan")
+            self.select_mode()
+        else:
+            self.controller.set_screen_share(False)
 
     def update_status(self):
         relay_state = self.relay.state if self.relay else None
@@ -437,7 +456,7 @@ class Desktop:
                 if relay_state[0] != "online":
                     status = relay_state[1]
                 elif state == "ready":
-                    status = "公网已就绪 · 等待配对"
+                    status = "公网已就绪 · 登录账号即可连接"
             elif not self.addresses and state == "ready":
                 status = "未找到局域网地址，连上网络后点击「刷新地址」"
             style = {
@@ -447,20 +466,40 @@ class Desktop:
             if relay_state and relay_state[0] == "error":
                 style = "Warning.Status.TLabel"
             self.status.configure(text=status, style=style)
-            self.code.configure(text=" ".join(detail) if state == "ready" and self.addresses else "— — — — — —")
             self.update_pairing_links(state, detail)
-            self.action.configure(text="断开设备" if state in ("connected", "away") else "刷新配对码")
+            self.show_sharing_controls(state, detail, sharing, viewing)
+            if self.tray:
+                self.tray.set_sharing(sharing, stop_label="停止公网访问" if self.relay else "停止屏幕共享")
+        self.root.after(200, self.update_status)
+
+    def show_sharing_controls(self, state, detail, sharing, viewing):
+        if self.relay:
+            self.pair_hint.configure(text="扫码或登录网页，选择这台电脑。")
+            self.code_label.pack_forget()
+            self.code.pack_forget()
+            self.share_action.pack_forget()
+            self.action.pack_forget()
             self.share_label.configure(
-                text=("主屏幕正在共享" if viewing else "共享已开启 · 等待配对设备打开桌面")
-                if sharing else "共享主屏幕 · 配对设备可操作并播放系统声音",
+                text="主屏幕正在共享 · 切回局域网可停止公网访问" if viewing
+                else "公网在线时自动共享桌面 · 切回局域网可停止公网访问",
                 style="Active.Share.TLabel" if sharing else "Share.TLabel",
             )
-            self.share_action.configure(text="停止屏幕共享" if sharing else "开启屏幕共享",
-                                        style="Stop.TButton" if sharing else "TButton",
-                                        state="normal" if not relay_state or self.addresses else "disabled")
-            if self.tray:
-                self.tray.set_sharing(sharing)
-        self.root.after(200, self.update_status)
+            return
+        self.pair_hint.configure(text="扫码或打开完整链接，手机会自动填好配对码。")
+        if not self.code_label.winfo_manager():
+            self.code_label.pack(anchor="w")
+            self.code.pack(anchor="w", pady=(4, 0))
+            self.share_action.pack(side="right")
+            self.action.pack(side="right")
+        self.code.configure(text=" ".join(detail) if state == "ready" and self.addresses else "— — — — — —")
+        self.action.configure(text="断开设备" if state in ("connected", "away") else "刷新配对码")
+        self.share_label.configure(
+            text=("主屏幕正在共享" if viewing else "共享已开启 · 等待配对设备打开桌面")
+            if sharing else "共享主屏幕 · 配对设备可操作并播放系统声音",
+            style="Active.Share.TLabel" if sharing else "Share.TLabel",
+        )
+        self.share_action.configure(text="停止屏幕共享" if sharing else "开启屏幕共享",
+                                    style="Stop.TButton" if sharing else "TButton")
 
     def toggle_startup(self):
         enabled = self.autostart.get()

@@ -118,11 +118,12 @@ class Controller:
         self.desktop_deadline = 0
         self.closed = False
         self.transport = None
+        self.account_mode = False
         self.relay_up = False
         self.new_code()
 
     def new_code(self):
-        self.code = f"{secrets.randbelow(1_000_000):06}"
+        self.code = "" if self.account_mode else f"{secrets.randbelow(1_000_000):06}"
         self.expires = monotonic() + PAIR_SECONDS
         self.attempts = 0
 
@@ -145,10 +146,12 @@ class Controller:
                 self.sharing_screen = False
             self.reset_session()
 
-    def set_transport(self, ticket):
+    def set_transport(self, ticket, *, account_mode=False):
         with self.lock:
-            if self.transport != ticket:
+            enabled = ticket is not None and account_mode
+            if self.transport != ticket or self.account_mode != enabled:
                 self.transport = ticket
+                self.account_mode = enabled
                 self.relay_up = False
                 self.sharing_screen = False
                 self.reset_session()
@@ -158,6 +161,8 @@ class Controller:
             if self.closed or self.transport != ticket:
                 return False
             self.relay_up = True
+            if self.account_mode:
+                self.sharing_screen = True
             return True
 
     def relay_lost(self, ticket):
@@ -187,6 +192,8 @@ class Controller:
 
     def set_screen_share(self, enabled):
         with self.lock:
+            if self.account_mode:
+                return
             if enabled and self.transport is not None and not self.relay_up:
                 return
             if not self.closed and self.sharing_screen != enabled:
@@ -279,7 +286,7 @@ class Controller:
                 self.release_desktop_buttons()
             if self.session and now - self.session.last_seen > RESUME_SECONDS:
                 self.reset_session()
-            if not self.session and now > self.expires:
+            if not self.account_mode and not self.session and now > self.expires:
                 self.new_code()
 
     def snapshot(self):
@@ -294,6 +301,8 @@ class Controller:
         with self.lock:
             if self.closed or self.transport != ticket or (ticket is not None and not self.relay_up):
                 return 503, {"error": "此连接模式已停止。"}
+            if self.account_mode:
+                return 409, {"error": "请登录账号后直接连接此电脑。"}
             if self.session:
                 return 409, {"error": "已有设备配对，请在电脑端先断开。"}
             if self.attempts >= 8:
@@ -303,9 +312,20 @@ class Controller:
             self.attempts += 1
             if not hmac.compare_digest(self.code, code):
                 return 403, {"error": "配对码不正确，请核对电脑上显示的号码。"}
-            self.session = Session(secrets.token_urlsafe(32), address, monotonic())
-            self.code = ""
-            return 200, {"token": self.session.token}
+            return self.new_session(address)
+
+    def connect_account(self, ticket):
+        with self.lock:
+            if (self.closed or ticket is None or self.transport != ticket
+                    or not self.relay_up or not self.account_mode):
+                return 503, {"error": "此电脑未开启公网直连。"}
+            self.reset_session()
+            return self.new_session(RELAY_PEER)
+
+    def new_session(self, address):
+        self.session = Session(secrets.token_urlsafe(32), address, monotonic())
+        self.code = ""
+        return 200, {"token": self.session.token}
 
     def attach(self, token, address, connection):
         with self.lock:

@@ -15,7 +15,7 @@ from relay_accounts import (
     Accounts, MIN_PASSWORD_LENGTH, SESSION_SECONDS, password_bytes, password_hash, token_hash,
     username, valid_device, verify_password,
 )
-from relay_protocol import LANES, PUBLIC_PATH, https_origin, valid_key
+from relay_protocol import ACCOUNT_CONNECT_HEADER, LANES, PUBLIC_PATH, https_origin, valid_key
 from relay_server import RelayLink, agent_key, asset_response, read_json
 from web_assets import load_assets
 
@@ -145,7 +145,8 @@ class MultiRelay:
         devices = []
         for row in self.db.devices(login.owner):
             link = self.links.get(row["id"])
-            devices.append({"id": row["id"], "name": row["name"], "online": bool(link and link.online)})
+            devices.append({"id": row["id"], "name": row["name"], "online": bool(link and link.online),
+                            "accountConnect": bool(link and link.account_mode)})
         return web.json_response({"username": login.name, "devices": devices})
 
     async def bind_device(self, request):
@@ -210,6 +211,15 @@ class MultiRelay:
         return await link.pair_code(data.get("code"), owner=login.tag,
                                     active=lambda: self.still_authorized(login, device))
 
+    async def connect(self, request):
+        self.browser(request)
+        device = (await read_json(request)).get("device")
+        login = self.authorize_device(request, device)
+        link = self.links.get(device)
+        if link is None:
+            return error("电脑离线，请在电脑端打开公网模式。", 503)
+        return await link.connect_account(login.tag, lambda: self.still_authorized(login, device))
+
     async def viewer(self, request):
         device, lane = request.match_info["device"], request.match_info["lane"]
         login = self.authorize_device(request, device)
@@ -231,7 +241,7 @@ class MultiRelay:
         device = self.agent_device(request)
         if device in self.links:
             raise web.HTTPConflict()
-        link = RelayLink()
+        link = RelayLink(account_mode=request.headers.get(ACCOUNT_CONNECT_HEADER) == "1")
         self.links[device] = link
         try:
             return await link.register_agent(request)
@@ -285,6 +295,7 @@ def create_app(origin, database):
     app.router.add_post(prefix + "/login", relay.login_user)
     app.router.add_post(prefix + "/logout", relay.logout_user)
     app.router.add_post(prefix + "/pair", relay.pair)
+    app.router.add_post(prefix + "/connect", relay.connect)
     app.router.add_post(prefix + "/agent/bind", relay.bind_device)
     app.router.add_get(prefix + "/agent", relay.register_agent)
     app.router.add_get(prefix + "/agent/bridge/{id}", relay.bridge)

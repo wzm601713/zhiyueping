@@ -54,15 +54,16 @@ class Audio:
 
 
 class Host:
-    def __init__(self, origin, device, key, trust):
+    def __init__(self, origin, device, key, trust, *, account_mode=False):
         self.mouse = Recorder()
         self.controller = Controller(self.mouse)
         self.server = LocalServer(("127.0.0.1", 0), self.controller)
         Thread(target=self.server.serve_forever, kwargs={"poll_interval": .05}, daemon=True).start()
         ticket = token_urlsafe(32)
-        self.controller.set_transport(ticket)
+        self.controller.set_transport(ticket, account_mode=account_mode)
+        self.account_mode = account_mode
         self.agent = RelayAgent(self.controller, self.server.server_port, origin, key, ticket,
-                                device=device, ssl_context=trust)
+                                device=device, account_mode=account_mode, ssl_context=trust)
         self.agent.start()
 
     @property
@@ -75,7 +76,10 @@ class Host:
                 if self.agent.state[0] == "error":
                     raise AssertionError(self.agent.state)
                 await asyncio.sleep(.03)
-        self.controller.set_screen_share(True)
+        if self.account_mode:
+            assert self.controller.screen_shared() and self.code == ""
+        else:
+            self.controller.set_screen_share(True)
 
     def close(self):
         self.controller.revoke(closing=True)
@@ -120,7 +124,7 @@ async def simultaneous_control(first, second):
     await asyncio.gather(exercise(first, 11), exercise(second, 22))
 
 
-async def check(origin, trust, run_id):
+async def check(origin, trust, run_id, account_mode=False):
     hosts = []
     browsers = []
     sockets = []
@@ -149,20 +153,29 @@ async def check(origin, trust, run_id):
         assert id_a != id_b
         await guest.request("POST", "agent/bind", 404, {**user_b, "name": "Test PC B",
                                                         "device": id_a}, browser=False)
-        host_a, host_b = [Host(origin, item["device"], item["key"], trust)
+        host_a, host_b = [Host(origin, item["device"], item["key"], trust, account_mode=account_mode)
                           for item in (device_a, device_b)]
         hosts.extend((host_a, host_b))
         await asyncio.gather(host_a.online(), host_b.online())
         for browser, device in ((a, id_a), (b, id_b)):
-            assert [(row["id"], row["online"]) for row in (await browser.request("GET", "session", 200))["devices"]] == [(device, True)]
-        await guest.request("POST", "pair", 401, {"device": id_a, "code": host_a.code})
-        await a.request("POST", "pair", 404, {"device": id_b, "code": host_b.code})
-        await b.request("POST", "pair", 404, {"device": id_a, "code": host_a.code})
+            assert [(row["id"], row["online"], row["accountConnect"]) for row in
+                    (await browser.request("GET", "session", 200))["devices"]] == [(device, True, account_mode)]
+        route = "connect" if account_mode else "pair"
+        target_a, target_b = {"device": id_a}, {"device": id_b}
+        if not account_mode:
+            target_a["code"] = host_a.code
+            target_b["code"] = host_b.code
+            await a.request("POST", "connect", 409, {"device": id_a})
+        else:
+            await a.request("POST", "pair", 409, {"device": id_a, "code": "000000"})
+        await guest.request("POST", route, 401, target_a)
+        await a.request("POST", route, 404, target_b)
+        await b.request("POST", route, 404, target_a)
         await a.request("DELETE", f"device/{id_b}", 404)
         await b.request("DELETE", f"device/{id_a}", 404)
         token_a, token_b = await asyncio.gather(
-            a.request("POST", "pair", 200, {"device": id_a, "code": host_a.code}),
-            b.request("POST", "pair", 200, {"device": id_b, "code": host_b.code}),
+            a.request("POST", route, 200, target_a),
+            b.request("POST", route, 200, target_b),
         )
         try:
             foreign = await a.lane(id_b, "control", token_b["token"])
@@ -198,8 +211,19 @@ async def check(origin, trust, run_id):
             assert (await audio.receive_json(timeout=6))["type"] == "audio-ready"
             assert (await stream_message(audio)).data == PCM
         await asyncio.gather(media(a, id_a, token_a["token"]), media(b, id_b, token_b["token"]))
+        if account_mode:
+            replacement = await guest.request("POST", "connect", 200, target_a)
+            replaced = await stream_message(control_a)
+            assert replaced.type == WSMsgType.CLOSE and replaced.data == 4002
+            latest = await guest.lane(id_a, "control", replacement["token"])
+            sockets.append(latest)
+            assert (await latest.receive_json(timeout=6))["screen"]
         await a.request("POST", "logout", 200)
-        await expect_close(control_a)
+        if account_mode:
+            await latest.send_json({"type": "ping"})
+            assert (await latest.receive_json(timeout=6))["type"] == "pong"
+        else:
+            await expect_close(control_a)
         await a.request("GET", "session", 401)
         await control_b.send_json({"type": "ping"})
         assert (await control_b.receive_json(timeout=6))["type"] == "pong"
@@ -210,7 +234,8 @@ async def check(origin, trust, run_id):
         assert (await b.request("GET", "session", 200))["devices"][0]["online"]
         await control_b.send_json({"type": "ping"})
         assert (await control_b.receive_json(timeout=6))["type"] == "pong"
-        print(f"Two-account isolation passed on {origin}: listings, binding, pairing, WSS input, screen, "
+        flow = "code-free connection and automatic screen sharing" if account_mode else "code pairing"
+        print(f"Two-account isolation passed on {origin}: listings, binding, {flow}, WSS input, screen, "
               f"audio, logout and unbinding. Run ID {run_id}.")
     finally:
         await asyncio.gather(*(ws.close() for ws in sockets), return_exceptions=True)
@@ -221,7 +246,7 @@ async def check(origin, trust, run_id):
 
 async def run(args):
     if args.origin:
-        await check(args.origin.rstrip("/"), None, args.run_id)
+        await check(args.origin.rstrip("/"), None, args.run_id, args.account_connect)
         return
     trust = ssl.create_default_context(cafile=args.cert)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -234,7 +259,7 @@ async def run(args):
         await runner.setup()
         try:
             await web.SockSite(runner, listener, ssl_context=tls).start()
-            await check(origin, trust, args.run_id)
+            await check(origin, trust, args.run_id, args.account_connect)
         finally:
             await runner.cleanup()
 
@@ -242,6 +267,7 @@ async def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--origin")
+    parser.add_argument("--account-connect", action="store_true")
     parser.add_argument("--cert")
     parser.add_argument("--key")
     parser.add_argument("--run-id", default=token_hex(5))

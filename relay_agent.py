@@ -5,19 +5,24 @@ import aiohttp
 
 from host import RELAY_PEER
 from relay_protocol import (
-    HANDSHAKE_SECONDS, HEARTBEAT_SECONDS, INPUT_LIMIT, LANES, MEDIA_LIMIT, PUBLIC_PATH, SOCKET_TIMEOUT,
+    ACCOUNT_CONNECT_HEADER, HANDSHAKE_SECONDS, HEARTBEAT_SECONDS, INPUT_LIMIT, LANES,
+    MEDIA_LIMIT, PUBLIC_PATH, SOCKET_TIMEOUT,
     bridge_sockets, json_object, valid_code, valid_key,
 )
 
 
 class RelayAgent:
-    def __init__(self, controller, port, origin, key, ticket, *, device=None, ssl_context=None):
+    def __init__(self, controller, port, origin, key, ticket, *, device=None, account_mode=False,
+                 ssl_context=None):
         self.controller = controller
         self.local = f"http://127.0.0.1:{port}"
         self.origin = origin
         self.device = device
         self.api = origin + (PUBLIC_PATH.rstrip("/") if device else "")
         self.headers = {"Authorization": f"Bearer {key}"}
+        self.account_mode = bool(device and account_mode)
+        if self.account_mode:
+            self.headers[ACCOUNT_CONNECT_HEADER] = "1"
         self.ticket = ticket
         self.ssl_context = ssl_context
         self.state = ("connecting", "正在连接公网中继…")
@@ -97,6 +102,9 @@ class RelayAgent:
                         break
                     if request.get("type") == "pair" and valid_code(request.get("code")):
                         status, data = self.controller.pair(request["code"], RELAY_PEER, self.ticket)
+                        await management.send_json({"id": request_id, "status": status, "data": data})
+                    elif request.get("type") == "connect" and self.account_mode:
+                        status, data = self.controller.connect_account(self.ticket)
                         await management.send_json({"id": request_id, "status": status, "data": data})
                     elif request.get("type") == "revoke":
                         self.controller.revoke(ticket=self.ticket)

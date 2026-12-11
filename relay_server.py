@@ -32,8 +32,9 @@ def websocket(limit):
 class RelayLink:
     """One Windows host and its pair, control, screen, and audio connections."""
 
-    def __init__(self):
+    def __init__(self, *, account_mode=False):
         self.agent = None
+        self.account_mode = account_mode
         self.pair_request = None
         self.token = None
         self.token_owner = None
@@ -45,19 +46,37 @@ class RelayLink:
         return self.agent is not None and self.agent.prepared and not self.agent.closed
 
     async def pair_code(self, code, *, owner=None, active=None):
+        if self.account_mode:
+            return web.json_response({"error": "请选择电脑后直接连接。"}, status=409)
         if not valid_code(code):
             return web.json_response({"error": "请输入电脑显示的 6 位配对码。"}, status=400)
+        return await self.request_session({"type": "pair", "code": code}, owner, active)
+
+    async def connect_account(self, owner, active):
+        if not self.account_mode:
+            return web.json_response({"error": "请在 Windows 上升级 PhonePad 以使用免配对码连接。"}, status=409)
+        return await self.request_session({"type": "connect"}, owner, active)
+
+    async def request_session(self, command, owner, active):
         if not self.online:
             return web.json_response({"error": "电脑未连接公网中继。"}, status=503)
         if self.pair_request is not None:
-            return web.json_response({"error": "正在处理配对，请稍后再试。"}, status=429)
+            return web.json_response({"error": "正在建立连接，请稍后再试。"}, status=429)
         agent = self.agent
         request_id = token_urlsafe(32)
         result = asyncio.get_running_loop().create_future()
         self.pair_request = (request_id, result)
         try:
+            if self.account_mode:
+                # A new connection from the owner replaces the previous controller.
+                self.token = None
+                self.token_owner = None
+                await self.close_viewers(code=4002)
+                if not active():
+                    await self.revoke_pair()
+                    return web.json_response({"error": "登录已失效，请重新登录。"}, status=401)
             async with asyncio.timeout(HANDSHAKE_SECONDS - 1):
-                await agent.send_json({"type": "pair", "id": request_id, "code": code})
+                await agent.send_json({**command, "id": request_id})
                 status, payload = await result
             if self.agent is not agent:
                 raise ConnectionError()

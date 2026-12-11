@@ -142,6 +142,7 @@ class TrayIcon:
         self.on_stop_sharing = on_stop_sharing
         self.is_sharing = is_sharing
         self.sharing = False
+        self.stop_sharing_label = "停止屏幕共享"
         self.available = False
         self.version_four = False
         self.events = deque()
@@ -170,7 +171,8 @@ class TrayIcon:
             self.version_four = bool(notify(self.NIM_SETVERSION, ctypes.byref(self.data)))
         return self.available
 
-    def set_sharing(self, enabled):
+    def set_sharing(self, enabled, *, stop_label="停止屏幕共享"):
+        self.stop_sharing_label = stop_label
         if self.sharing != enabled:
             self.sharing = enabled
             self.data.tip = f"{TITLE} · 屏幕共享已开启" if enabled else TITLE
@@ -220,7 +222,7 @@ class TrayIcon:
         try:
             append_menu(menu, 0, self.OPEN, "打开手机触控板")
             if self.is_sharing():
-                append_menu(menu, 0, self.STOP_SHARING, "停止屏幕共享")
+                append_menu(menu, 0, self.STOP_SHARING, self.stop_sharing_label)
             append_menu(menu, 0x0800, 0, None)  # MF_SEPARATOR
             append_menu(menu, 0, self.EXIT, "退出程序")
             set_foreground(self.window)

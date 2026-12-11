@@ -26,7 +26,7 @@ const inputHint = element("input-hint");
 const textStatus = element("text-status");
 const controls = ["left", "right", "scroll", "drag", "keyboard"].map(element);
 
-if (publicConnection) element("pair-title").textContent = "公网配对";
+if (publicConnection && !accountRelay) element("pair-title").textContent = "公网配对";
 if (publicConnection && !accountRelay) {
   element("access-field").hidden = false;
   accessKey.disabled = false;
@@ -72,6 +72,7 @@ sensitivity.addEventListener("input", () => {
 natural.addEventListener("change", () => store("localStorage", naturalKey, String(natural.checked)));
 
 let token = accountRelay ? null : readStored("sessionStorage", tokenKey);
+let openDesktopOnReady = false;
 let socket;
 let online = false;
 let heartbeat;
@@ -166,6 +167,7 @@ function showControls() {
   controlView.hidden = false;
   shell.classList.add("is-controlling");
   settings.hidden = false;
+  openDesktopOnReady = accountPortal?.accountConnect() === true;
   enableControls(false);
   setStatus("正在连接…");
   connect();
@@ -205,6 +207,8 @@ function connect() {
       setStatus(`已连接 · ${message.computer}`, true);
       enableControls(true);
       remoteDesktop.update(message.screen === true, token);
+      if (openDesktopOnReady && message.screen === true) remoteDesktop.open();
+      openDesktopOnReady = false;
       applyPcFocus(message.focus);
       return;
     }
@@ -231,9 +235,10 @@ function connect() {
   client.addEventListener("close", (event) => {
     if (socket !== client) return;
     if (event.code === 4001 || event.code === 4002) {
+      const direct = accountPortal?.accountConnect();
       const message = event.code === 4002
-        ? "同一配对已在另一个页面连接。"
-        : "连接已结束，请使用电脑上的配对码。";
+        ? "这台电脑已从另一个页面连接。"
+        : direct ? "连接已结束，选择电脑后可重新连接。" : "连接已结束，请使用电脑上的配对码。";
       showPair(signingOff ? "" : message);
       accountPortal?.verifyLogin();
       return;
@@ -471,11 +476,12 @@ pairForm.addEventListener("submit", async (event) => {
   const timeout = window.setTimeout(() => abort.abort(), 5000);
   const submittedCode = code.value;
   const submittedDevice = selectedDevice;
-  const payload = {code: submittedCode};
+  const direct = accountPortal?.accountConnect() === true;
+  const payload = direct ? {} : {code: submittedCode};
   if (accountRelay) payload.device = selectedDevice;
   else if (publicConnection) payload.accessKey = accessKey.value.trim();
   try {
-    const response = await fetch("pair", {
+    const response = await fetch(direct ? "connect" : "pair", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(payload),
@@ -487,7 +493,7 @@ pairForm.addEventListener("submit", async (event) => {
       return;
     }
     if (!response.ok) {
-      if (code.value === submittedCode) showError(data.error || "配对失败，请重试。");
+      if (code.value === submittedCode) showError(data.error || "连接失败，请重试。");
       return;
     }
     if (accountRelay && (!accountPortal.signedIn || submittedDevice !== selectedDevice)) return;
@@ -500,7 +506,7 @@ pairForm.addEventListener("submit", async (event) => {
     if (code.value === submittedCode) showError("暂时无法联系电脑，请确认电脑端仍在运行并检查网络。");
   } finally {
     window.clearTimeout(timeout);
-    pairSubmit.textContent = "配对并连接";
+    pairSubmit.textContent = accountPortal?.connectLabel() || "配对并连接";
     pairSubmit.disabled = accountRelay && !accountPortal.devices.some(
       (device) => device.id === selectedDevice && device.online,
     );

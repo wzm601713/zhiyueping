@@ -352,6 +352,7 @@ h1 { font-size: 1.25rem; letter-spacing: -.035em; }
 #account-view { display: block; }
 #account-title { font-size: 1.69rem; letter-spacing: -.04em; }
 .device-field { display: grid; gap: 7px; }
+.code-field { display: grid; gap: 10px; }
 .device-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 #remove-device { justify-self: start; }
 #pair-title { font-size: 1.69rem; letter-spacing: -.05em; }
@@ -375,6 +376,46 @@ h1 { font-size: 1.25rem; letter-spacing: -.035em; }
 .access-field { display: grid; gap: 7px; }
 #access-key { height: 46px; font: inherit; }
 .account-form input, #device-choice { height: 46px; min-width: 0; font: inherit; }
+.password-field { position: relative; }
+.password-field > input { padding-inline-end: 54px; }
+.password-visibility {
+  position: absolute;
+  inset-block: 1px;
+  inset-inline-end: 1px;
+  width: 44px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--muted);
+}
+.password-visibility:active { background: var(--panel); }
+.eye-icon {
+  position: relative;
+  width: 17px;
+  height: 11px;
+  border: 1.5px solid currentColor;
+  border-radius: 70%;
+}
+.eye-icon::before, .password-visibility[aria-pressed="true"] .eye-icon::after {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 50%;
+  background: currentColor;
+}
+.eye-icon::before {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+.password-visibility[aria-pressed="true"] .eye-icon::after {
+  width: 20px;
+  height: 1.5px;
+  border-radius: 1px;
+  transform: translate(-50%, -50%) rotate(-42deg);
+}
 .primary {
   margin-top: 7px;
   min-height: 52px;

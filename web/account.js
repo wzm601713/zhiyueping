@@ -9,6 +9,7 @@ class AccountPortal {
     this.form = byId("account-form");
     this.name = byId("account-name");
     this.password = byId("account-password");
+    this.passwordVisibility = byId("account-password-visibility");
     this.title = byId("account-title");
     this.change = byId("account-change");
     this.submit = byId("account-submit");
@@ -16,6 +17,8 @@ class AccountPortal {
     this.logoutButton = byId("account-logout");
     this.choice = byId("device-choice");
     this.hint = byId("device-hint");
+    this.codeField = byId("code-field");
+    this.codeInput = byId("code");
     this.pairSubmit = byId("pair-submit");
     this.removeButton = byId("remove-device");
     this.pairForm = byId("pair-form");
@@ -36,6 +39,7 @@ class AccountPortal {
     this.logoutButton.addEventListener("click", () => this.logout());
     this.removeButton.addEventListener("click", () => this.remove());
     this.change.addEventListener("click", () => this.toggleForm());
+    this.passwordVisibility.addEventListener("click", () => this.showPassword(this.password.type === "password"));
   }
 
   toggleForm() {
@@ -44,8 +48,15 @@ class AccountPortal {
     this.submit.textContent = this.registering ? "注册并登录" : "登录";
     this.change.textContent = this.registering ? "返回登录" : "注册账号";
     this.password.autocomplete = this.registering ? "new-password" : "current-password";
+    this.showPassword(false);
     this.displayError("");
     this.name.focus();
+  }
+
+  showPassword(visible) {
+    this.password.type = visible ? "text" : "password";
+    this.passwordVisibility.setAttribute("aria-pressed", String(visible));
+    this.passwordVisibility.title = visible ? "隐藏密码" : "显示密码";
   }
 
   displayError(message) {
@@ -72,6 +83,7 @@ class AccountPortal {
     this.view.hidden = false;
     this.logoutButton.hidden = true;
     this.setStatus("登录后选择电脑");
+    this.showPassword(false);
     this.displayError(message);
   }
 
@@ -80,6 +92,7 @@ class AccountPortal {
     if (this.submit.disabled) return;
     this.submit.disabled = true;
     this.change.disabled = true;
+    this.showPassword(false);
     this.displayError("");
     const payload = {username: this.name.value, password: this.password.value};
     try {
@@ -140,20 +153,36 @@ class AccountPortal {
   select(id) {
     this.choice.value = id;
     this.setDevice(id);
-    const device = this.devices.find((item) => item.id === id);
+    const device = this.selected();
+    const showCode = Boolean(device && !device.accountConnect);
+    this.codeField.hidden = !showCode;
+    this.codeInput.disabled = !showCode;
     this.choice.disabled = !this.devices.length;
     this.removeButton.disabled = !device;
     this.pairSubmit.disabled = !device?.online;
+    this.pairSubmit.textContent = this.connectLabel();
     this.hint.textContent = !device ? "在 Windows PhonePad 登录同一账号并绑定电脑。"
       : device.online ? "" : "请在电脑端开启公网模式，再点击刷新。";
   }
 
+  selected() {
+    return this.devices.find((item) => item.id === this.choice.value);
+  }
+
+  accountConnect() {
+    return this.selected()?.accountConnect === true;
+  }
+
+  connectLabel() {
+    return this.accountConnect() ? "连接电脑" : "配对并连接";
+  }
+
   readInvite() {
-    const link = /^#([A-Za-z0-9_-]{16})\.([0-9]{6})$/.exec(location.hash);
+    const link = /^#([A-Za-z0-9_-]{16})(?:\.([0-9]{6}))?$/.exec(location.hash);
     if (!link) return false;
     try { history.replaceState(history.state, "", location.pathname + location.search); }
     catch { /* The page can still complete pairing if history is restricted. */ }
-    this.invite = {device: link[1], code: link[2]};
+    this.invite = {device: link[1], code: link[2] || ""};
     return true;
   }
 
@@ -162,8 +191,9 @@ class AccountPortal {
     const {device, code} = this.invite;
     this.invite = null;
     this.select(device);
-    this.setCode(code);
-    if (!this.pairSubmit.disabled) this.pairForm.requestSubmit();
+    const direct = this.accountConnect();
+    this.setCode(direct ? "" : code);
+    if (!this.pairSubmit.disabled && (direct || code)) this.pairForm.requestSubmit();
   }
 
   async logout() {
