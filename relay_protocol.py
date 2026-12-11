@@ -7,6 +7,7 @@ import aiohttp
 
 
 LANES = ("control", "screen", "audio")
+PUBLIC_PATH = "/public/"
 KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")
 CODE_PATTERN = re.compile(r"[0-9]{6}")
 INPUT_LIMIT = 8192

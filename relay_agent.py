@@ -5,16 +5,18 @@ import aiohttp
 
 from host import RELAY_PEER
 from relay_protocol import (
-    HANDSHAKE_SECONDS, HEARTBEAT_SECONDS, INPUT_LIMIT, LANES, MEDIA_LIMIT, SOCKET_TIMEOUT,
+    HANDSHAKE_SECONDS, HEARTBEAT_SECONDS, INPUT_LIMIT, LANES, MEDIA_LIMIT, PUBLIC_PATH, SOCKET_TIMEOUT,
     bridge_sockets, json_object, valid_code, valid_key,
 )
 
 
 class RelayAgent:
-    def __init__(self, controller, port, origin, key, ticket, *, ssl_context=None):
+    def __init__(self, controller, port, origin, key, ticket, *, device=None, ssl_context=None):
         self.controller = controller
         self.local = f"http://127.0.0.1:{port}"
         self.origin = origin
+        self.device = device
+        self.api = origin + (PUBLIC_PATH.rstrip("/") if device else "")
         self.headers = {"Authorization": f"Bearer {key}"}
         self.ticket = ticket
         self.ssl_context = ssl_context
@@ -55,7 +57,7 @@ class RelayAgent:
                         delay = 1
                     except aiohttp.WSServerHandshakeError as error:
                         if error.status == 403:
-                            self.state = ("error", "中继拒绝连接，请检查服务器地址和主机密钥。")
+                            self.state = ("error", "绑定已失效，请打开服务器设置重新登录。")
                             return
                         if error.status == 409:
                             self.state = ("error", "中继已有主机在线，正在等待重连…")
@@ -78,7 +80,7 @@ class RelayAgent:
         bridges = {}
         async with asyncio.timeout(HANDSHAKE_SECONDS):
             management = await session.ws_connect(
-                self.origin + "/agent", headers=self.headers, max_msg_size=INPUT_LIMIT,
+                self.api + "/agent", headers=self.headers, max_msg_size=INPUT_LIMIT,
                 timeout=SOCKET_TIMEOUT, heartbeat=HEARTBEAT_SECONDS,
             )
         async with management:
@@ -96,6 +98,8 @@ class RelayAgent:
                     if request.get("type") == "pair" and valid_code(request.get("code")):
                         status, data = self.controller.pair(request["code"], RELAY_PEER, self.ticket)
                         await management.send_json({"id": request_id, "status": status, "data": data})
+                    elif request.get("type") == "revoke":
+                        self.controller.revoke(ticket=self.ticket)
                     elif (request.get("type") == "open" and request.get("lane") in LANES
                           and request_id not in bridges and len(bridges) < 8):
                         task = asyncio.create_task(self.open_bridge(session, request_id, request["lane"]))
@@ -119,7 +123,7 @@ class RelayAgent:
                     timeout=SOCKET_TIMEOUT,
                 )
                 relay = await session.ws_connect(
-                    f"{self.origin}/agent/bridge/{request_id}", headers=self.headers,
+                    f"{self.api}/agent/bridge/{request_id}", headers=self.headers,
                     max_msg_size=INPUT_LIMIT, timeout=SOCKET_TIMEOUT, heartbeat=HEARTBEAT_SECONDS,
                 )
             async with relay:

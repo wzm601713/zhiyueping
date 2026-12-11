@@ -5,38 +5,39 @@
 ## 连接模式
 
 - **局域网**在同一 Wi-Fi 或有线网络内使用。打开 Windows 端显示的本地地址或二维码即可配对。
-- **公网**适合手机流量、异地 Wi-Fi 等场景。部署自己的中继后，Windows 端主动连接中继，手机或电脑只需打开 HTTPS 链接。
+- **公网**适合手机流量、异地 Wi-Fi 等场景。一个中继可供多人使用。每个账号只能看到、配对、操作自己绑定的电脑。
+
+## 公网配对
+
+1. 打开中继的 `https://你的服务器/public/` 注册账号。Windows PhonePad 选择「公网」，用该账号登录并绑定本机。绑定凭据由 Windows 加密保存在当前用户配置中。
+2. 需要看远程桌面时，在 Windows 端点「开启屏幕共享」。用手机相机扫描电脑显示的最新二维码。手机首次使用时登录同一账号，网页会自动选中电脑并用二维码中的一次性配对码连接。
+3. 也可以在浏览器打开公网首页，登录后从「我的电脑」选择设备，手动输入电脑显示的 6 位配对码。可在此页面解绑不用的电脑。
+
+切换连接模式会结束当前配对并停止共享。公网中继断开后 PhonePad 会尝试重连，需要重新配对及开启共享。PhonePad 每次启动默认进入局域网，切到公网可重用本机上次绑定。服务器通过 HTTPS/WSS 转发，屏幕和声音占用服务器带宽。
 
 ## 自建公网中继
 
-以下步骤适用于一台装有 Docker Compose 的服务器，每套中继连接一台 Windows 主机。如果服务器已有 HTTPS 反向代理，可按下方说明复用。
+以下步骤适用于装有 Docker Compose 的服务器。已有 HTTPS 反向代理也可以直接接入多人版。
 
 1. 将专用域名（例如 `pad.example.com`）指向服务器，开放 TCP 80、443。Windows 电脑只需能够出站访问 HTTPS。
-2. 在服务器上获取本仓库代码。将 `.env.example` 复制为 `.env`，填入域名，不带 `https://`。用下面的命令生成两个不同的密钥，分别填入 `PHONEPAD_HOST_KEY` 和 `PHONEPAD_ACCESS_KEY`。将 `.env` 保存在服务器上，并限制文件的读取权限。
+2. 在服务器上获取本仓库代码。将 `.env.example` 复制为 `.env`，填入域名，不带 `https://`。
 
    ```sh
    cp .env.example .env
-   chmod 600 .env
-   python3 -c 'import secrets; print(secrets.token_urlsafe(32)); print(secrets.token_urlsafe(32))'
    ```
 
-3. 在仓库根目录启动中继。Caddy 负责申请 HTTPS 证书，浏览器访问该域名应看到「公网配对」。
+3. 在仓库根目录启动中继。Caddy 负责申请 HTTPS 证书，打开域名后进入 `/public/`。为用户分发 Windows 包时，可在 `PhonePad.exe` 旁放置 `public-server.txt`，内容为一行服务器 HTTPS 地址，以便首次绑定时自动填好。
 
    ```sh
    docker compose up -d --build
    docker compose logs -f caddy relay
    ```
 
-4. Windows PhonePad 选择「公网」，填写 `https://你的域名` 和主机密钥，点击「连接中继」。显示「公网已就绪」后，用控制端浏览器打开二维码或完整链接，输入访问密钥，点击「配对并连接」。链接会自动填好 6 位码。手动打开域名时，可输入电脑显示的 6 位码。
-5. 需要画面和声音时，在 Windows 端点「开启屏幕共享」，使用更新后的配对码重新配对。控制端打开「远程桌面」，再点「播放声音」即可听到系统声音。
-
-两种模式互斥。切换模式会结束配对、停止共享并生成新码。公网中继断开后，PhonePad 会尝试重连，重连后须重新配对及开启共享。每次启动 PhonePad 默认进入局域网，公网地址和主机密钥只保留到本次程序退出。
-
-访问密钥和每 5 分钟更新的配对码共同授权浏览器，配对码尝试次数由 Windows 主机限制。主机密钥只填入 Windows 端。传输使用 HTTPS/WSS，TLS 在你自己的反向代理终止，中继可接触经它转发的内容。公网模式的屏幕和声音占用服务器带宽。
+账号和设备信息保存在 `relay-data` 卷内的 SQLite 数据库中。升级时保留该卷，并按服务的备份策略备份数据库。
 
 ### 复用已有反向代理
 
-用 Python 3.12 安装 `requirements-relay.txt`，设置上面的两个密钥和 `PHONEPAD_ORIGIN=https://你的域名`，然后运行 `python3 relay_server.py`。它默认监听 `127.0.0.1:8080`。让反向代理将专用域名的 HTTPS 请求和 WebSocket 升级转发到该进程，保留原始 `Host`，并覆盖 `X-Forwarded-Proto` 为 `https`。保持后端端口只供反向代理使用。
+用 Python 3.12 安装 `requirements-relay.txt`，设置 `PHONEPAD_ORIGIN=https://你的服务器` 和 `PHONEPAD_DB=/持久化目录/phonepad.sqlite3`，然后运行 `python3 multi_relay.py`。它默认监听 `127.0.0.1:8080`。将 `/public/`（保留前缀）及其 WebSocket 升级转发到该进程，保留原始 `Host`，覆盖 `X-Forwarded-Proto` 为 `https`，并将 `X-Real-IP` 覆盖为客户端 IP。旧版单机中继仍可使用自己的入口及 `relay_server.py` 启动方式。
 
 ## 远程桌面
 
@@ -53,7 +54,7 @@
 - 单指轻点是鼠标左键。用一根手指滑动可拖拽，放大和平移后也能按当前画面定位。
 - 手机全屏时，「声音」「键盘」和「退出」位于桌面画面右侧的独立工具栏。浏览器支持原生全屏时可以隐藏地址栏，其余情况会使用网页的可用区域。
 
-共享默认关闭，每次使用时需要在被控端开启。画面通过局域网 WebSocket 传输，请在可信的局域网使用。Windows 锁屏和安全桌面会限制画面采集与输入。
+共享默认关闭，每次使用时需要在被控端开启。局域网模式使用同一网络内的 WebSocket，公网模式使用 WSS 中继。Windows 锁屏和安全桌面会限制画面采集与输入。
 
 ## 连接手机
 

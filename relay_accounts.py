@@ -1,0 +1,153 @@
+"""Persistent accounts, signed-in browsers, and Windows device ownership."""
+
+from dataclasses import dataclass
+from hashlib import scrypt, sha256
+from hmac import compare_digest
+import re
+from secrets import token_bytes, token_urlsafe
+import sqlite3
+from time import time
+
+
+SESSION_SECONDS = 7 * 86400
+ACCOUNT_NAME = re.compile(r"[a-z0-9_]{3,32}")
+DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{16}")
+
+
+def username(value):
+    name = value.strip().lower() if isinstance(value, str) else ""
+    return name if ACCOUNT_NAME.fullmatch(name) else None
+
+
+def password_bytes(value):
+    if not isinstance(value, str) or not 12 <= len(value) <= 128:
+        return None
+    try:
+        return value.encode("utf-8")
+    except UnicodeError:
+        return None
+
+
+def password_hash(secret, salt):
+    return scrypt(secret, salt=salt, n=32768, r=8, p=1, dklen=32, maxmem=64 * 1024 * 1024)
+
+
+def token_hash(secret):
+    return sha256(secret.encode("ascii")).digest()
+
+
+def valid_device(value):
+    return isinstance(value, str) and DEVICE_ID.fullmatch(value) is not None
+
+
+def verify_password(secret, row):
+    salt, expected = (row["salt"], row["password"]) if row else (bytes(16), bytes(32))
+    matches = compare_digest(password_hash(secret, salt), expected)
+    return matches and row is not None
+
+
+@dataclass(frozen=True)
+class Login:
+    owner: int
+    name: str
+    tag: bytes
+    expires: int
+
+
+class Accounts:
+    def __init__(self, path):
+        self.db = sqlite3.connect(path, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA foreign_keys = ON")
+        self.db.execute("PRAGMA journal_mode = WAL")
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY,
+                name TEXT UNIQUE NOT NULL,
+                salt BLOB NOT NULL,
+                password BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sessions (
+                tag BLOB PRIMARY KEY NOT NULL,
+                owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                expires INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires);
+            CREATE TABLE IF NOT EXISTS devices (
+                id TEXT PRIMARY KEY NOT NULL,
+                owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                key_hash BLOB UNIQUE NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS devices_owner ON devices(owner);
+        """)
+
+    def close(self):
+        self.db.close()
+
+    def create_user(self, name, salt, password):
+        result = self.db.execute(
+            "INSERT OR IGNORE INTO users(name, salt, password) VALUES (?, ?, ?)",
+            (name, salt, password),
+        )
+        return result.lastrowid if result.rowcount else None
+
+    def find_user(self, name):
+        return self.db.execute("SELECT id, salt, password FROM users WHERE name = ?", (name,)).fetchone()
+
+    def new_session(self, owner):
+        value = token_urlsafe(32)
+        now = int(time())
+        self.db.execute("DELETE FROM sessions WHERE expires <= ?", (now,))
+        self.db.execute("INSERT INTO sessions VALUES (?, ?, ?)",
+                        (token_hash(value), owner, now + SESSION_SECONDS))
+        return value
+
+    def session(self, tag):
+        result = self.db.execute("""
+            SELECT owner, name, tag, expires FROM sessions
+            JOIN users ON users.id = sessions.owner WHERE tag = ? AND expires > ?
+        """, (tag, time())).fetchone()
+        return Login(*result) if result else None
+
+    def logout(self, tag):
+        self.db.execute("DELETE FROM sessions WHERE tag = ?", (tag,))
+
+    def devices(self, owner):
+        return self.db.execute(
+            "SELECT id, name FROM devices WHERE owner = ? ORDER BY name, id", (owner,),
+        ).fetchall()
+
+    def owns(self, owner, device):
+        return self.db.execute("SELECT 1 FROM devices WHERE id = ? AND owner = ?",
+                               (device, owner)).fetchone() is not None
+
+    def bind(self, owner, name, previous=None):
+        secret = token_urlsafe(32)
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            if previous and self.owns(owner, previous):
+                self.db.execute("UPDATE devices SET name = ?, key_hash = ? WHERE id = ? AND owner = ?",
+                                (name, token_hash(secret), previous, owner))
+                device = previous
+            elif len(self.devices(owner)) < 10:
+                device = token_urlsafe(12)
+                self.db.execute("INSERT INTO devices VALUES (?, ?, ?, ?)",
+                                (device, owner, name, token_hash(secret)))
+            else:
+                self.db.execute("ROLLBACK")
+                return None
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        return device, secret
+
+    def device_for_key(self, key):
+        row = self.db.execute("SELECT id FROM devices WHERE key_hash = ?",
+                              (token_hash(key),)).fetchone()
+        return row["id"] if row else None
+
+    def remove_device(self, owner, device):
+        removed = self.db.execute("DELETE FROM devices WHERE id = ? AND owner = ?", (device, owner))
+        return bool(removed.rowcount)

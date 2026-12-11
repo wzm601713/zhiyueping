@@ -13,6 +13,7 @@ const pairError = element("pair-error");
 const pairSubmit = element("pair-submit");
 const accessKey = element("access-key");
 const publicConnection = location.protocol === "https:";
+const accountRelay = publicConnection && location.pathname === "/public/";
 const settings = element("settings");
 const panel = element("settings-panel");
 const sensitivity = element("sensitivity");
@@ -25,15 +26,20 @@ const inputHint = element("input-hint");
 const textStatus = element("text-status");
 const controls = ["left", "right", "scroll", "drag", "keyboard"].map(element);
 
-if (publicConnection) {
+if (publicConnection) element("pair-title").textContent = "公网配对";
+if (publicConnection && !accountRelay) {
   element("access-field").hidden = false;
-  element("pair-title").textContent = "公网配对";
   accessKey.disabled = false;
   accessKey.required = true;
 }
 
+let selectedDevice = "";
+let accountPortal;
+
 function openPhonePadSocket(path) {
-  return new WebSocket(`${publicConnection ? "wss" : "ws"}://${location.host}/${path}`);
+  const endpoint = new URL(accountRelay ? `device/${selectedDevice}/${path}` : path, location.href);
+  endpoint.protocol = publicConnection ? "wss:" : "ws:";
+  return new WebSocket(endpoint);
 }
 
 function readStored(storage, key) {
@@ -48,7 +54,7 @@ function store(storage, key, value) {
   } catch { /* The page works when browser storage is unavailable. */ }
 }
 
-const tokenKey = "phonepad.session";
+const tokenKey = accountRelay ? "phonepad.multi.session" : "phonepad.session";
 const sensitivityKey = "phonepad.sensitivity";
 const naturalKey = "phonepad.natural";
 const savedSensitivity = readStored("localStorage", sensitivityKey);
@@ -65,7 +71,7 @@ sensitivity.addEventListener("input", () => {
 });
 natural.addEventListener("change", () => store("localStorage", naturalKey, String(natural.checked)));
 
-let token = readStored("sessionStorage", tokenKey);
+let token = accountRelay ? null : readStored("sessionStorage", tokenKey);
 let socket;
 let online = false;
 let heartbeat;
@@ -229,10 +235,12 @@ function connect() {
         ? "同一配对已在另一个页面连接。"
         : "连接已结束，请使用电脑上的配对码。";
       showPair(signingOff ? "" : message);
+      accountPortal?.verifyLogin();
       return;
     }
     closeSocket();
     scheduleReconnect();
+    accountPortal?.verifyLogin();
   });
   heartbeat = window.setInterval(() => {
     if (socket !== client) return;
@@ -462,23 +470,30 @@ pairForm.addEventListener("submit", async (event) => {
   const abort = new AbortController();
   const timeout = window.setTimeout(() => abort.abort(), 5000);
   const submittedCode = code.value;
+  const submittedDevice = selectedDevice;
   const payload = {code: submittedCode};
-  if (publicConnection) payload.accessKey = accessKey.value.trim();
+  if (accountRelay) payload.device = selectedDevice;
+  else if (publicConnection) payload.accessKey = accessKey.value.trim();
   try {
-    const response = await fetch("/pair", {
+    const response = await fetch("pair", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(payload),
       signal: abort.signal,
     });
     const data = await response.json();
+    if (accountRelay && response.status === 401) {
+      accountPortal.askLogin(data.error);
+      return;
+    }
     if (!response.ok) {
       if (code.value === submittedCode) showError(data.error || "配对失败，请重试。");
       return;
     }
+    if (accountRelay && (!accountPortal.signedIn || submittedDevice !== selectedDevice)) return;
     token = data.token;
     accessKey.value = "";
-    store("sessionStorage", tokenKey, token);
+    store("sessionStorage", tokenKey, accountRelay ? `${selectedDevice}.${token}` : token);
     code.blur();
     showControls();
   } catch {
@@ -486,7 +501,9 @@ pairForm.addEventListener("submit", async (event) => {
   } finally {
     window.clearTimeout(timeout);
     pairSubmit.textContent = "配对并连接";
-    pairSubmit.disabled = false;
+    pairSubmit.disabled = accountRelay && !accountPortal.devices.some(
+      (device) => device.id === selectedDevice && device.online,
+    );
   }
 });
 
@@ -716,6 +733,35 @@ const remoteDesktop = new RemoteDesktop({
   },
 });
 
-window.addEventListener("hashchange", readPairingLink);
-if (token) showControls();
-readPairingLink();
+if (accountRelay) {
+  pairView.hidden = true;
+  setStatus("正在检查登录状态…");
+  accountPortal = new AccountPortal({
+    showPair,
+    showControls: (savedToken) => {
+      token = savedToken;
+      showControls();
+    },
+    showError, setStatus,
+    setDevice: (device) => { selectedDevice = device; },
+    setCode: (value) => {
+      linkedCode = value;
+      fillLinkedCode();
+    },
+    readToken: () => {
+      const match = /^([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{43})$/.exec(
+        readStored("sessionStorage", tokenKey) || "",
+      );
+      return match && {device: match[1], token: match[2]};
+    },
+  });
+  accountPortal.readInvite();
+  accountPortal.refresh();
+  window.addEventListener("hashchange", () => {
+    if (accountPortal.readInvite() && !online) accountPortal.refresh();
+  });
+} else {
+  window.addEventListener("hashchange", readPairingLink);
+  if (token) showControls();
+  readPairingLink();
+}

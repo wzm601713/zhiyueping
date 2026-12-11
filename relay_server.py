@@ -29,68 +29,25 @@ def websocket(limit):
                                  heartbeat=HEARTBEAT_SECONDS, timeout=1)
 
 
-class Relay:
-    def __init__(self, origin, host_key, access_key):
-        self.origin = https_origin(origin)
-        self.authority = urlsplit(self.origin).netloc
-        if not valid_key(host_key) or not valid_key(access_key) or compare_digest(host_key, access_key):
-            raise ValueError("Generate two distinct keys with secrets.token_urlsafe(32).")
-        self.host_key = host_key
-        self.access_key = access_key
-        self.assets = load_assets()
+class RelayLink:
+    """One Windows host and its pair, control, screen, and audio connections."""
+
+    def __init__(self):
         self.agent = None
         self.pair_request = None
         self.token = None
+        self.token_owner = None
         self.bridges = {}
-        self.viewers = set()
+        self.viewers = {}
 
-    def browser_allowed(self, request):
-        return request.headers.get("Origin") == self.origin
+    @property
+    def online(self):
+        return self.agent is not None and self.agent.prepared and not self.agent.closed
 
-    def agent_allowed(self, request):
-        scheme, _, key = request.headers.get("Authorization", "").partition(" ")
-        return ("Origin" not in request.headers and scheme == "Bearer"
-                and valid_key(key) and compare_digest(key, self.host_key))
-
-    def add_routes(self, app):
-        for path in self.assets:
-            app.router.add_get(path, self.asset)
-        app.router.add_get("/favicon.ico", empty_icon)
-        app.router.add_post("/pair", self.pair)
-        app.router.add_get("/agent", self.register)
-        app.router.add_get("/agent/bridge/{id}", self.attach_bridge)
-        for lane in LANES:
-            app.router.add_get(f"/{lane}", self.viewer)
-
-    async def asset(self, request):
-        body, content_type = self.assets[request.path]
-        return web.Response(body=body, headers={
-            "Content-Type": content_type,
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-            "X-Frame-Options": "DENY",
-            "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": (
-                "default-src 'none'; script-src 'self'; style-src 'self'; "
-                f"img-src 'self' data: blob:; connect-src 'self' wss://{self.authority}; "
-                "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-            ),
-        })
-
-    async def pair(self, request):
-        if not self.browser_allowed(request):
-            raise web.HTTPForbidden()
-        if request.content_type != "application/json":
-            raise web.HTTPBadRequest()
-        # Bound slow or oversized requests before touching the Windows pairing counter.
-        async with asyncio.timeout(HANDSHAKE_SECONDS):
-            data = json_object(await request.read())
-        code, key = data.get("code"), data.get("accessKey")
-        if not valid_key(key) or not compare_digest(key, self.access_key):
-            return web.json_response({"error": "公网访问密钥不正确。"}, status=403)
+    async def pair_code(self, code, *, owner=None, active=None):
         if not valid_code(code):
             return web.json_response({"error": "请输入电脑显示的 6 位配对码。"}, status=400)
-        if self.agent is None or self.agent.closed:
+        if not self.online:
             return web.json_response({"error": "电脑未连接公网中继。"}, status=503)
         if self.pair_request is not None:
             return web.json_response({"error": "正在处理配对，请稍后再试。"}, status=429)
@@ -104,17 +61,20 @@ class Relay:
                 status, payload = await result
             if self.agent is not agent:
                 raise ConnectionError()
+            if active and not active():
+                if status == 200:
+                    await self.revoke_pair()
+                return web.json_response({"error": "登录已失效，请重新登录。"}, status=401)
             if status == 200:
                 self.token = payload["token"]
+                self.token_owner = owner
             return web.json_response(payload, status=status, headers={"Cache-Control": "no-store"})
         except (OSError, TimeoutError):
             return web.json_response({"error": "中继暂时无法联系电脑，请稍后重试。"}, status=503)
         finally:
             self.pair_request = None
 
-    async def register(self, request):
-        if not self.agent_allowed(request):
-            raise web.HTTPForbidden()
+    async def register_agent(self, request):
         if self.agent is not None:
             raise web.HTTPConflict()
         ws = websocket(INPUT_LIMIT)
@@ -139,6 +99,7 @@ class Relay:
                         break
         finally:
             self.token = None
+            self.token_owner = None
             pending = self.pair_request
             if pending and not pending[1].done():
                 pending[1].set_result((503, {"error": "电脑已断开公网中继。"}))
@@ -150,13 +111,12 @@ class Relay:
             await ws.close()
         return ws
 
-    async def viewer(self, request):
-        if not self.browser_allowed(request):
-            raise web.HTTPForbidden()
+    async def open_viewer(self, request, lane, *, owner=None, active=None, ttl=None):
         if len(self.viewers) >= 24:
             raise web.HTTPServiceUnavailable()
         ws = websocket(INPUT_LIMIT)
-        self.viewers.add(ws)
+        self.viewers[ws] = owner
+        deadline = asyncio.get_running_loop().time() + ttl if ttl is not None else None
         try:
             await ws.prepare(request)
             message = await ws.receive(timeout=HANDSHAKE_SECONDS)
@@ -164,6 +124,7 @@ class Relay:
             token = auth.get("token")
             agent = self.agent
             if (agent is None or agent.closed or auth.get("type") != "auth" or not valid_key(token)
+                    or self.token_owner != owner or (active and not active())
                     or self.token is None or not compare_digest(token, self.token)):
                 await ws.close(code=4001)
                 return ws
@@ -175,25 +136,24 @@ class Relay:
             self.bridges[request_id] = bridge
             try:
                 async with asyncio.timeout(HANDSHAKE_SECONDS):
-                    await agent.send_json({"type": "open", "id": request_id, "lane": request.path[1:]})
+                    await agent.send_json({"type": "open", "id": request_id, "lane": lane})
                     remote = await bridge.ready
-                    if remote is None:
+                    if remote is None or (active and not active()):
                         await ws.close(code=4001)
                         return ws
                     await remote.send_json({"type": "auth", "token": token})
-                await bridge_sockets(ws, remote)
+                async with asyncio.timeout_at(deadline):
+                    await bridge_sockets(ws, remote)
             finally:
                 del self.bridges[request_id]
                 bridge.finished.set()
         except (OSError, TimeoutError):
             await ws.close(code=1011)
         finally:
-            self.viewers.discard(ws)
+            self.viewers.pop(ws, None)
         return ws
 
-    async def attach_bridge(self, request):
-        if not self.agent_allowed(request):
-            raise web.HTTPForbidden()
+    async def open_agent_bridge(self, request):
         bridge = self.bridges.get(request.match_info["id"])
         if (bridge is None or bridge.claimed or bridge.ready.done()
                 or self.agent is None or self.agent.closed):
@@ -209,13 +169,106 @@ class Relay:
             await ws.close()
         return ws
 
-    async def close_viewers(self, *, code):
-        await asyncio.gather(*(ws.close(code=code) for ws in self.viewers), return_exceptions=True)
+    async def close_viewers(self, *, code, owner=None):
+        await asyncio.gather(*(ws.close(code=code) for ws, session in self.viewers.items()
+                               if owner is None or session == owner), return_exceptions=True)
+
+    async def revoke_pair(self):
+        self.token = None
+        self.token_owner = None
+        if self.agent is not None and not self.agent.closed:
+            try:
+                async with asyncio.timeout(HANDSHAKE_SECONDS):
+                    await self.agent.send_json({"type": "revoke", "id": token_urlsafe(32)})
+            except (OSError, TimeoutError):
+                pass
 
     async def shutdown(self, _app):
         await self.close_viewers(code=1001)
         if self.agent is not None:
             await self.agent.close(code=1001)
+
+
+def asset_response(asset, authority):
+    body, content_type = asset
+    return web.Response(body=body, headers={
+        "Content-Type": content_type,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": (
+            "default-src 'none'; script-src 'self'; style-src 'self'; "
+            f"img-src 'self' data: blob:; connect-src 'self' wss://{authority}; "
+            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        ),
+    })
+
+
+def agent_key(request):
+    scheme, _, key = request.headers.get("Authorization", "").partition(" ")
+    return key if "Origin" not in request.headers and scheme == "Bearer" and valid_key(key) else None
+
+
+async def read_json(request):
+    if request.content_type != "application/json":
+        raise web.HTTPBadRequest()
+    async with asyncio.timeout(HANDSHAKE_SECONDS):
+        return json_object(await request.read())
+
+
+class Relay(RelayLink):
+    def __init__(self, origin, host_key, access_key):
+        super().__init__()
+        self.origin = https_origin(origin)
+        self.authority = urlsplit(self.origin).netloc
+        if not valid_key(host_key) or not valid_key(access_key) or compare_digest(host_key, access_key):
+            raise ValueError("Generate two distinct keys with secrets.token_urlsafe(32).")
+        self.host_key = host_key
+        self.access_key = access_key
+        self.assets = load_assets()
+
+    def check_browser(self, request):
+        if request.headers.get("Origin") != self.origin:
+            raise web.HTTPForbidden()
+
+    def check_agent(self, request):
+        key = agent_key(request)
+        if not key or not compare_digest(key, self.host_key):
+            raise web.HTTPForbidden()
+
+    def add_routes(self, app):
+        for path in self.assets:
+            app.router.add_get(path, self.asset)
+        app.router.add_get("/favicon.ico", empty_icon)
+        app.router.add_post("/pair", self.pair)
+        app.router.add_get("/agent", self.register)
+        app.router.add_get("/agent/bridge/{id}", self.attach_bridge)
+        for lane in LANES:
+            app.router.add_get(f"/{lane}", self.viewer)
+
+    async def asset(self, request):
+        return asset_response(self.assets[request.path], self.authority)
+
+    async def pair(self, request):
+        self.check_browser(request)
+        data = await read_json(request)
+        key = data.get("accessKey")
+        if not valid_key(key) or not compare_digest(key, self.access_key):
+            return web.json_response({"error": "公网访问密钥不正确。"}, status=403)
+        return await self.pair_code(data.get("code"))
+
+    async def register(self, request):
+        self.check_agent(request)
+        return await self.register_agent(request)
+
+    async def attach_bridge(self, request):
+        self.check_agent(request)
+        return await self.open_agent_bridge(request)
+
+    async def viewer(self, request):
+        self.check_browser(request)
+        return await self.open_viewer(request, request.path[1:])
 
 
 async def empty_icon(_request):

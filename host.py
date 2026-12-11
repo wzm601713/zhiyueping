@@ -136,8 +136,10 @@ class Controller:
                 # Retry when Windows returns to the normal interactive desktop.
                 pass
 
-    def revoke(self, *, closing=False):
+    def revoke(self, *, closing=False, ticket=None):
         with self.lock:
+            if ticket is not None and self.transport != ticket:
+                return
             self.closed |= closing
             if closing:
                 self.sharing_screen = False

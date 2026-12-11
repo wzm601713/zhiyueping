@@ -2,6 +2,8 @@
 !deploy/
 !deploy/Dockerfile
 !relay_server.py
+!multi_relay.py
+!relay_accounts.py
 !relay_protocol.py
 !requirements-relay.txt
 !web_assets.py

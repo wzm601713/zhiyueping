@@ -7,10 +7,11 @@
   <meta name="theme-color" content="#edf3f1" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#101b1b" media="(prefers-color-scheme: dark)">
   <title>手机触控板</title>
-  <link rel="stylesheet" href="/style.css">
-  <script src="/remote-audio.js" defer></script>
-  <script src="/desktop.js" defer></script>
-  <script src="/app.js" defer></script>
+  <link rel="stylesheet" href="style.css">
+  <script src="remote-audio.js" defer></script>
+  <script src="desktop.js" defer></script>
+  <script src="account.js" defer></script>
+  <script src="app.js" defer></script>
 </head>
 <body>
   <main class="shell">
@@ -23,6 +24,7 @@
         </div>
       </div>
       <div class="mast-actions">
+        <button type="button" class="glass toolbar-button" id="account-logout" hidden>退出账号</button>
         <button type="button" class="glass toolbar-button" id="open-desktop" hidden>远程桌面</button>
         <button type="button" class="glass settings-button" id="settings" aria-label="设置" hidden>
           <span aria-hidden="true" class="glyph icon-settings"></span>
@@ -30,14 +32,37 @@
       </div>
     </header>
 
+    <section class="pair-view surface" id="account-view" aria-labelledby="account-title" hidden>
+      <form class="account-form" id="account-form" method="post">
+        <h2 id="account-title">登录 PhonePad</h2>
+        <label for="account-name">账号</label>
+        <input id="account-name" autocomplete="username" autocapitalize="off" spellcheck="false"
+          minlength="3" maxlength="32" required>
+        <label for="account-password">密码</label>
+        <input id="account-password" type="password" autocomplete="current-password"
+          minlength="12" maxlength="128" required>
+        <p class="error" id="account-error" role="alert" hidden></p>
+        <button class="primary" id="account-submit" type="submit">登录</button>
+        <button class="glass toolbar-button" id="account-change" type="button">注册账号</button>
+      </form>
+    </section>
     <section id="pair-view" class="pair-view surface" aria-labelledby="pair-title">
       <div class="pair-art" aria-hidden="true">
         <span class="pair-halo"></span>
         <span class="device computer"><i></i></span>
         <span class="device phone"><i></i></span>
       </div>
-      <form id="pair-form" method="post" action="/pair">
+      <form id="pair-form" method="post" action="pair">
         <h2 id="pair-title">连接电脑</h2>
+        <div class="device-field" id="device-field" hidden>
+          <div class="device-label">
+            <label for="device-choice">我的电脑</label>
+            <button type="button" class="glass toolbar-button" id="refresh-devices">刷新</button>
+          </div>
+          <select id="device-choice" aria-describedby="device-hint"></select>
+          <p class="description" id="device-hint"></p>
+          <button type="button" class="glass toolbar-button" id="remove-device">解绑电脑</button>
+        </div>
         <p class="description" id="code-hint">输入电脑上显示的 6 位配对码。</p>
         <label for="code">配对码</label>
         <input id="code" name="code" inputmode="numeric" autocomplete="off"

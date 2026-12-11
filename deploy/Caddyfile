@@ -9,5 +9,9 @@
 
 {$PHONEPAD_DOMAIN} {
 	header Strict-Transport-Security "max-age=31536000"
-	reverse_proxy relay:8080
+	redir / /public/
+	redir /public /public/
+	reverse_proxy relay:8080 {
+		header_up X-Real-IP {remote_host}
+	}
 }

@@ -1,18 +1,23 @@
 from pathlib import Path
+from queue import Empty, SimpleQueue
 from secrets import token_urlsafe
 from threading import Thread
+import asyncio
 import ctypes
+import socket
 import sys
 import tkinter as tk
 from tkinter import messagebox, ttk
+import webbrowser
 import winreg
 
 import qrcode
 
 from host import Controller, local_addresses, start_server
 from mouse_input import WindowsMouse
+from public_profile import bind_computer, default_origin, load_profile, save_profile
 from relay_agent import RelayAgent
-from relay_protocol import https_origin, valid_key
+from relay_protocol import PUBLIC_PATH, https_origin
 from text_focus import WindowsTextFocus
 from windows_desktop import APP_ID, TITLE, TrayIcon, close_handle, set_foreground, set_startup, startup_enabled, take_instance
 
@@ -71,7 +76,7 @@ class Desktop:
         self.tray = None
         self.exiting = False
         self.relay = None
-        self.relay_config = None
+        self.relay_config = load_profile()
         self.mode = tk.StringVar(value="lan")
         self.address = tk.StringVar()
         self.configure_style()
@@ -228,18 +233,19 @@ class Desktop:
             self.refresh_addresses()
         elif not self.relay:
             if self.relay_config:
-                self.start_relay(*self.relay_config)
+                self.start_relay(self.relay_config)
             else:
                 self.mode.set("lan")
                 self.configure_relay()
 
-    def start_relay(self, origin, key):
+    def start_relay(self, profile):
         ticket = token_urlsafe(32)
         self.controller.set_transport(ticket)
         if self.relay:
             self.relay.close()
-        self.relay_config = (origin, key)
-        self.relay = RelayAgent(self.controller, self.server.server_port, origin, key, ticket)
+        self.relay_config = profile
+        self.relay = RelayAgent(self.controller, self.server.server_port, profile.origin,
+                                profile.key, ticket, device=profile.device)
         self.mode.set("public")
         self.refresh.pack_forget()
         self.relay_settings.pack(side="right")
@@ -248,52 +254,120 @@ class Desktop:
 
     def configure_relay(self):
         dialog = tk.Toplevel(self.root)
-        dialog.title("公网服务器")
+        dialog.title("登录并绑定电脑")
         dialog.configure(bg=self.palette["background"])
         dialog.transient(self.root)
         dialog.resizable(False, False)
         frame = ttk.Frame(dialog, padding=18)
         frame.pack(fill="both", expand=True)
-        last_origin, last_key = self.relay_config or ("", "")
-        origin = tk.StringVar(value=last_origin)
-        key = tk.StringVar(value=last_key)
+        saved = self.relay_config
+        origin = tk.StringVar(value=saved.origin if saved else default_origin())
+        username = tk.StringVar(value=saved.username if saved else "")
+        password = tk.StringVar()
         ttk.Label(frame, text="HTTPS 服务器地址").pack(anchor="w")
         address = ttk.Entry(frame, textvariable=origin, width=40)
         address.pack(fill="x", pady=(4, 12))
-        ttk.Label(frame, text="主机密钥").pack(anchor="w")
-        ttk.Entry(frame, textvariable=key, show="•", width=40).pack(fill="x", pady=(4, 8))
-        hint = ttk.Label(frame, text="填写服务器的 PHONEPAD_HOST_KEY。", style="Status.TLabel")
+        ttk.Label(frame, text="公网账号").pack(anchor="w")
+        account = ttk.Entry(frame, textvariable=username, width=40)
+        account.pack(fill="x", pady=(4, 12))
+        ttk.Label(frame, text="密码").pack(anchor="w")
+        ttk.Entry(frame, textvariable=password, show="•", width=40).pack(fill="x", pady=(4, 8))
+        hint = ttk.Label(frame, text=f"电脑名称 · {socket.gethostname()}", style="Status.TLabel")
         hint.pack(anchor="w")
+        pending = False
+        replies = SimpleQueue()
 
-        def save():
+        def server_origin():
             try:
-                endpoint = https_origin(origin.get())
+                return https_origin(origin.get())
             except ValueError:
                 hint.configure(text="请输入 HTTPS 地址，例如 https://pad.example.com。",
                                style="Warning.Status.TLabel")
+
+        def register():
+            endpoint = server_origin()
+            if endpoint:
+                webbrowser.open(endpoint + PUBLIC_PATH)
+
+        def cancel():
+            if not pending:
+                dialog.destroy()
+
+        def finish():
+            nonlocal pending
+            try:
+                profile, failure = replies.get_nowait()
+            except Empty:
+                dialog.after(80, finish)
                 return
-            credential = key.get().strip()
-            if not valid_key(credential):
-                hint.configure(text="请输入服务器生成的 43 位主机密钥。", style="Warning.Status.TLabel")
+            pending = False
+            if profile is None:
+                submit.configure(state="normal")
+                cancel_button.configure(state="normal")
+                hint.configure(text=failure, style="Warning.Status.TLabel")
                 return
             dialog.destroy()
-            self.start_relay(endpoint, credential)
+            self.start_relay(profile)
+            if failure:
+                messagebox.showwarning(TITLE, failure, parent=self.root)
+
+        def save():
+            nonlocal pending
+            if pending:
+                return
+            endpoint = server_origin()
+            if endpoint is None:
+                return
+            login, secret = username.get().strip().lower(), password.get()
+            if not login or not secret:
+                hint.configure(text="请输入账号和密码。", style="Warning.Status.TLabel")
+                return
+            password.set("")
+            pending = True
+            submit.configure(state="disabled")
+            cancel_button.configure(state="disabled")
+            hint.configure(text="正在验证账号并绑定此电脑…", style="Status.TLabel")
+
+            def worker():
+                try:
+                    profile = asyncio.run(bind_computer(endpoint, login, secret, socket.gethostname(), saved))
+                except ValueError as failure:
+                    replies.put((None, str(failure)))
+                    return
+                notice = None
+                try:
+                    save_profile(profile)
+                except OSError:
+                    notice = "本次登录已生效，下次启动时请重新登录。"
+                replies.put((profile, notice))
+
+            Thread(target=worker, name="PhonePad device binding", daemon=True).start()
+            dialog.after(80, finish)
 
         buttons = ttk.Frame(frame)
         buttons.pack(fill="x", pady=(14, 0))
-        ttk.Button(buttons, text="连接中继", command=save).pack(side="right")
-        ttk.Button(buttons, text="取消", command=dialog.destroy).pack(side="right", padx=(0, 8))
-        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        ttk.Button(buttons, text="注册账号", command=register).pack(side="left")
+        submit = ttk.Button(buttons, text="登录并绑定", command=save)
+        submit.pack(side="right")
+        cancel_button = ttk.Button(buttons, text="取消", command=cancel)
+        cancel_button.pack(side="right", padx=(0, 8))
+        dialog.protocol("WM_DELETE_WINDOW", cancel)
+        dialog.bind("<Escape>", lambda _event: cancel())
         dialog.bind("<Return>", lambda _event: save())
         dialog.wait_visibility()
         dialog.grab_set()
-        address.focus_set()
+        (account if origin.get() else address).focus_set()
+
+    def pairing_link(self, address, code):
+        if self.relay:
+            return f"{address}{PUBLIC_PATH}#{self.relay.device}.{code}"
+        return f"{address}/#{code}"
 
     def update_pairing_links(self, state, detail):
         ready = state == "ready" and bool(self.addresses)
-        links = [f"{address}/#{detail}" for address in self.addresses] if ready else []
+        links = [self.pairing_link(address, detail) for address in self.addresses] if ready else []
         self.address_box.configure(values=links, state="readonly" if ready else "disabled")
-        self.address.set(f"{self.selected_address}/#{detail}" if ready else "")
+        self.address.set(self.pairing_link(self.selected_address, detail) if ready else "")
         self.copy.configure(state="normal" if ready else "disabled")
         self.update_qr(state)
 

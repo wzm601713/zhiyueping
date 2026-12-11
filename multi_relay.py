@@ -1,0 +1,312 @@
+"""Account-scoped PhonePad relay for an HTTPS reverse proxy."""
+
+import argparse
+import asyncio
+from collections import OrderedDict
+import os
+from pathlib import Path
+from secrets import token_bytes
+from time import monotonic, time
+from urllib.parse import urlsplit
+
+from aiohttp import web
+
+from relay_accounts import (
+    Accounts, SESSION_SECONDS, password_bytes, password_hash, token_hash,
+    username, valid_device, verify_password,
+)
+from relay_protocol import LANES, PUBLIC_PATH, https_origin, valid_key
+from relay_server import RelayLink, agent_key, asset_response, read_json
+from web_assets import load_assets
+
+
+COOKIE = "__Secure-phonepad-session"
+
+
+def error(text, status):
+    return web.json_response({"error": text}, status=status)
+
+
+class Attempts:
+    def __init__(self):
+        self.entries = OrderedDict()
+
+    def allow(self, key, limit):
+        now = monotonic()
+        while self.entries and next(iter(self.entries.values()))[0] <= now:
+            self.entries.popitem(last=False)
+        entry = self.entries.get(key)
+        if entry:
+            expires, count = entry
+            if count >= limit:
+                return False
+            self.entries[key] = expires, count + 1
+        else:
+            if len(self.entries) >= 8192:
+                return False
+            self.entries[key] = now + 300, 1
+        return True
+
+
+class MultiRelay:
+    def __init__(self, origin, database):
+        self.origin = https_origin(origin)
+        self.authority = urlsplit(self.origin).netloc
+        self.db = Accounts(database)
+        self.assets = load_assets()
+        self.links = {}
+        self.attempts = Attempts()
+        self.hash_slots = asyncio.Semaphore(3)
+
+    def browser(self, request):
+        if request.headers.get("Origin") != self.origin:
+            raise web.HTTPForbidden()
+
+    def login(self, request):
+        cookie = request.cookies.get(COOKIE)
+        return self.db.session(token_hash(cookie)) if valid_key(cookie) else None
+
+    def body_credentials(self, data, request, *, registering=False):
+        name, secret = username(data.get("username")), password_bytes(data.get("password"))
+        if not name or not secret:
+            return error("账号使用 3–32 位字母、数字或下划线，密码至少 12 个字符。", 400)
+        # The configured reverse proxy overwrites X-Real-IP, and this app listens on loopback.
+        peer = (request.headers.get("X-Real-IP") or request.remote or "")[:64]
+        kind = "register" if registering else "login"
+        if (self.hash_slots.locked() or not self.attempts.allow((kind, peer), 15 if registering else 60)
+                or (not registering and not self.attempts.allow(("account", name), 18))):
+            return error("请求过多，请稍后再试。", 429)
+        return name, secret
+
+    async def authenticate(self, request, data):
+        credentials = self.body_credentials(data, request)
+        if isinstance(credentials, web.Response):
+            return credentials
+        name, secret = credentials
+        row = self.db.find_user(name)
+        async with self.hash_slots:
+            matches = await asyncio.to_thread(verify_password, secret, row)
+        if not matches:
+            return error("账号或密码不正确。", 401)
+        return row["id"], name
+
+    def signed_in(self, owner, name):
+        response = web.json_response({"username": name})
+        response.set_cookie(COOKIE, self.db.new_session(owner), max_age=SESSION_SECONDS,
+                            path=PUBLIC_PATH, secure=True, httponly=True, samesite="Strict")
+        return response
+
+    async def register_user(self, request):
+        self.browser(request)
+        credentials = self.body_credentials(await read_json(request), request, registering=True)
+        if isinstance(credentials, web.Response):
+            return credentials
+        name, secret = credentials
+        salt = token_bytes(16)
+        async with self.hash_slots:
+            hashed = await asyncio.to_thread(password_hash, secret, salt)
+        owner = self.db.create_user(name, salt, hashed)
+        if owner is None:
+            return error("此账号已被使用，请登录或换一个账号。", 409)
+        await self.revoke_browser(self.login(request))
+        return self.signed_in(owner, name)
+
+    async def login_user(self, request):
+        self.browser(request)
+        identity = await self.authenticate(request, await read_json(request))
+        if isinstance(identity, web.Response):
+            return identity
+        await self.revoke_browser(self.login(request))
+        return self.signed_in(*identity)
+
+    async def revoke_browser(self, login):
+        if login is None:
+            return
+        self.db.logout(login.tag)
+        for device in self.db.devices(login.owner):
+            link = self.links.get(device["id"])
+            if link:
+                if link.token_owner == login.tag:
+                    await link.revoke_pair()
+                await link.close_viewers(code=4001, owner=login.tag)
+
+    async def logout_user(self, request):
+        self.browser(request)
+        await self.revoke_browser(self.login(request))
+        response = web.json_response({})
+        response.set_cookie(COOKIE, "", max_age=0, path=PUBLIC_PATH, secure=True,
+                            httponly=True, samesite="Strict")
+        return response
+
+    async def session(self, request):
+        login = self.login(request)
+        if login is None:
+            return error("请先登录。", 401)
+        devices = []
+        for row in self.db.devices(login.owner):
+            link = self.links.get(row["id"])
+            devices.append({"id": row["id"], "name": row["name"], "online": bool(link and link.online)})
+        return web.json_response({"username": login.name, "devices": devices})
+
+    async def bind_device(self, request):
+        if "Origin" in request.headers:
+            raise web.HTTPForbidden()
+        data = await read_json(request)
+        name, old = data.get("name"), data.get("device")
+        if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 64
+                or not name.isprintable() or (old is not None and not valid_device(old))):
+            return error("电脑名称或绑定信息无效。", 400)
+        identity = await self.authenticate(request, data)
+        if isinstance(identity, web.Response):
+            return identity
+        owner, username_value = identity
+        if old is not None and not self.db.owns(owner, old):
+            raise web.HTTPNotFound()
+        bound = self.db.bind(owner, name.strip(), old)
+        if bound is None:
+            return error("已达到设备上限，请在网页解绑不用的电脑。", 409)
+        device, secret = bound
+        await self.stop_link(device)
+        return web.json_response({"device": device, "key": secret, "username": username_value})
+
+    async def stop_link(self, device):
+        link = self.links.get(device)
+        if link:
+            await link.close_viewers(code=4001)
+            if link.agent is not None:
+                await link.agent.close(code=4001)
+
+    async def remove_device(self, request):
+        self.browser(request)
+        login = self.login(request)
+        if login is None:
+            return error("请先登录。", 401)
+        device = request.match_info["device"]
+        if not self.db.remove_device(login.owner, device):
+            raise web.HTTPNotFound()
+        await self.stop_link(device)
+        return web.json_response({})
+
+    def authorize_device(self, request, device):
+        self.browser(request)
+        login = self.login(request)
+        if login is None:
+            raise web.HTTPUnauthorized()
+        if not valid_device(device) or not self.db.owns(login.owner, device):
+            raise web.HTTPNotFound()
+        return login
+
+    def still_authorized(self, login, device):
+        return self.db.session(login.tag) is not None and self.db.owns(login.owner, device)
+
+    async def pair(self, request):
+        self.browser(request)
+        data = await read_json(request)
+        device = data.get("device")
+        login = self.authorize_device(request, device)
+        link = self.links.get(device)
+        if link is None:
+            return error("电脑离线，请在电脑端打开公网模式。", 503)
+        return await link.pair_code(data.get("code"), owner=login.tag,
+                                    active=lambda: self.still_authorized(login, device))
+
+    async def viewer(self, request):
+        device, lane = request.match_info["device"], request.match_info["lane"]
+        login = self.authorize_device(request, device)
+        link = self.links.get(device)
+        if lane not in LANES or link is None:
+            raise web.HTTPNotFound()
+        return await link.open_viewer(request, lane, owner=login.tag,
+                                     active=lambda: self.still_authorized(login, device),
+                                     ttl=max(0, login.expires - time()))
+
+    def agent_device(self, request):
+        key = agent_key(request)
+        device = self.db.device_for_key(key) if key else None
+        if device is None:
+            raise web.HTTPForbidden()
+        return device
+
+    async def register_agent(self, request):
+        device = self.agent_device(request)
+        if device in self.links:
+            raise web.HTTPConflict()
+        link = RelayLink()
+        self.links[device] = link
+        try:
+            return await link.register_agent(request)
+        finally:
+            self.links.pop(device, None)
+
+    async def bridge(self, request):
+        device = self.agent_device(request)
+        link = self.links.get(device)
+        if link is None:
+            raise web.HTTPNotFound()
+        return await link.open_agent_bridge(request)
+
+    async def asset(self, request):
+        return asset_response(self.assets[request.path[len(PUBLIC_PATH) - 1:]], self.authority)
+
+    async def shutdown(self, app):
+        await asyncio.gather(*(link.shutdown(app) for link in tuple(self.links.values())))
+
+    async def cleanup(self, _app):
+        self.db.close()
+
+
+def create_app(origin, database):
+    relay = MultiRelay(origin, database)
+
+    @web.middleware
+    async def security(request, handler):
+        if (request.host != relay.authority
+                or not (request.secure or request.headers.get("X-Forwarded-Proto") == "https")):
+            raise web.HTTPForbidden()
+        try:
+            response = await handler(request)
+        except web.HTTPException as failure:
+            if not request.path.startswith(PUBLIC_PATH) or request.method in ("HEAD", "GET"):
+                raise
+            response = error({400: "请求格式不正确。", 401: "请先登录。", 403: "此请求未获授权。",
+                              404: "找不到此设备。"}.get(failure.status, "请求失败，请重试。"), failure.status)
+        except TimeoutError:
+            response = error("请求超时，请重试。", 504)
+        if not response.prepared:
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    app = web.Application(client_max_size=2048, middlewares=[security])
+    prefix = PUBLIC_PATH.rstrip("/")
+    for path in relay.assets:
+        app.router.add_get(prefix + path, relay.asset)
+    app.router.add_get(prefix + "/session", relay.session)
+    app.router.add_post(prefix + "/register", relay.register_user)
+    app.router.add_post(prefix + "/login", relay.login_user)
+    app.router.add_post(prefix + "/logout", relay.logout_user)
+    app.router.add_post(prefix + "/pair", relay.pair)
+    app.router.add_post(prefix + "/agent/bind", relay.bind_device)
+    app.router.add_get(prefix + "/agent", relay.register_agent)
+    app.router.add_get(prefix + "/agent/bridge/{id}", relay.bridge)
+    app.router.add_get(prefix + "/device/{device}/{lane}", relay.viewer)
+    app.router.add_delete(prefix + "/device/{device}", relay.remove_device)
+    app.on_shutdown.append(relay.shutdown)
+    app.on_cleanup.append(relay.cleanup)
+    return app
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--listen", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8080)
+    options = parser.parse_args()
+    try:
+        database = Path(os.environ.get("PHONEPAD_DB", "phonepad.sqlite3"))
+        app = create_app(os.environ["PHONEPAD_ORIGIN"], database)
+    except (KeyError, ValueError) as failure:
+        parser.error(f"Check the relay environment. {failure}")
+    web.run_app(app, host=options.listen, port=options.port, access_log=None, shutdown_timeout=5)
+
+
+if __name__ == "__main__":
+    main()

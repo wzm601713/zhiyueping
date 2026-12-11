@@ -21,9 +21,10 @@ services:
     restart: unless-stopped
     environment:
       PHONEPAD_ORIGIN: "https://${PHONEPAD_DOMAIN:?Set PHONEPAD_DOMAIN in .env}"
-      PHONEPAD_HOST_KEY: "${PHONEPAD_HOST_KEY:?Set PHONEPAD_HOST_KEY in .env}"
-      PHONEPAD_ACCESS_KEY: "${PHONEPAD_ACCESS_KEY:?Set PHONEPAD_ACCESS_KEY in .env}"
+    volumes:
+      - relay-data:/data
 
 volumes:
   caddy-data:
   caddy-config:
+  relay-data:
