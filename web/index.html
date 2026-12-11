@@ -36,13 +36,19 @@
         <span class="device computer"><i></i></span>
         <span class="device phone"><i></i></span>
       </div>
-      <form id="pair-form">
+      <form id="pair-form" method="post" action="/pair">
         <h2 id="pair-title">连接电脑</h2>
         <p class="description" id="code-hint">输入电脑上显示的 6 位配对码。</p>
         <label for="code">配对码</label>
         <input id="code" name="code" inputmode="numeric" autocomplete="off"
           spellcheck="false" maxlength="6" pattern="[0-9]{6}" placeholder="000000" required
           aria-describedby="code-hint pair-error">
+        <div class="access-field" id="access-field" hidden>
+          <label for="access-key">公网访问密钥</label>
+          <input id="access-key" type="password" autocomplete="off" autocapitalize="off"
+            spellcheck="false" maxlength="43" pattern="[A-Za-z0-9_\-]{43}" disabled
+            aria-describedby="pair-error">
+        </div>
         <p id="pair-error" class="error" role="alert" hidden></p>
         <button type="submit" class="primary" id="pair-submit">配对并连接</button>
       </form>

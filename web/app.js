@@ -11,6 +11,8 @@ const code = element("code");
 const codeHint = element("code-hint");
 const pairError = element("pair-error");
 const pairSubmit = element("pair-submit");
+const accessKey = element("access-key");
+const publicConnection = location.protocol === "https:";
 const settings = element("settings");
 const panel = element("settings-panel");
 const sensitivity = element("sensitivity");
@@ -22,6 +24,17 @@ const draft = element("draft");
 const inputHint = element("input-hint");
 const textStatus = element("text-status");
 const controls = ["left", "right", "scroll", "drag", "keyboard"].map(element);
+
+if (publicConnection) {
+  element("access-field").hidden = false;
+  element("pair-title").textContent = "公网配对";
+  accessKey.disabled = false;
+  accessKey.required = true;
+}
+
+function openPhonePadSocket(path) {
+  return new WebSocket(`${publicConnection ? "wss" : "ws"}://${location.host}/${path}`);
+}
 
 function readStored(storage, key) {
   try { return window[storage].getItem(key); }
@@ -170,7 +183,7 @@ function closeSocket() {
 
 function connect() {
   if (!token || socket || document.hidden) return;
-  const client = new WebSocket(`ws://${location.host}/control`);
+  const client = openPhonePadSocket("control");
   socket = client;
   lastReply = Date.now();
   client.addEventListener("open", () => {
@@ -438,6 +451,7 @@ code.addEventListener("input", () => {
   codeHint.textContent = manualCodeHint;
   showError("");
 });
+accessKey.addEventListener("input", () => showError(""));
 
 pairForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -448,11 +462,13 @@ pairForm.addEventListener("submit", async (event) => {
   const abort = new AbortController();
   const timeout = window.setTimeout(() => abort.abort(), 5000);
   const submittedCode = code.value;
+  const payload = {code: submittedCode};
+  if (publicConnection) payload.accessKey = accessKey.value.trim();
   try {
     const response = await fetch("/pair", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({code: submittedCode}),
+      body: JSON.stringify(payload),
       signal: abort.signal,
     });
     const data = await response.json();
@@ -461,6 +477,7 @@ pairForm.addEventListener("submit", async (event) => {
       return;
     }
     token = data.token;
+    accessKey.value = "";
     store("sessionStorage", tokenKey, token);
     code.blur();
     showControls();

@@ -352,7 +352,7 @@ h1 { font-size: 1.25rem; letter-spacing: -.035em; }
 #pair-title { font-size: 1.69rem; letter-spacing: -.05em; }
 .description, #pair-form label { color: var(--muted); }
 #pair-form label { font-size: .875rem; font-weight: 650; margin-top: 10px; }
-#code {
+#code, #access-key {
   width: 100%;
   height: 58px;
   padding-inline: 16px;
@@ -360,11 +360,15 @@ h1 { font-size: 1.25rem; letter-spacing: -.035em; }
   border: 1px solid var(--line);
   background: var(--panel);
   color: var(--ink);
+}
+#code {
   font: 700 1.5rem/1 ui-monospace, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   letter-spacing: .3em;
 }
 #code::placeholder { color: var(--muted); opacity: .72; }
+.access-field { display: grid; gap: 7px; }
+#access-key { height: 46px; font: inherit; }
 .primary {
   margin-top: 7px;
   min-height: 52px;
@@ -613,7 +617,7 @@ dialog::backdrop { background: #0a1c1a66; }
   .pair-view { display: grid; grid-template-columns: 1fr 1.35fr; margin-block: 0 auto; }
   .pair-art { height: 100%; border: 0; border-right: 1px solid var(--line); }
   #pair-form { padding-block: 12px; gap: 5px; }
-  #code { height: 44px; }
+  #code, #access-key { height: 44px; }
   .primary { min-height: 44px; }
   .control-view { grid-template: minmax(150px, 1fr) / minmax(0, 1fr) clamp(100px, 19vw, 134px); grid-template-areas: "pad actions"; }
   .trackpad { padding: 10px; }
@@ -639,5 +643,5 @@ dialog::backdrop { background: #0a1c1a66; }
 }
 @media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
   .glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--field); }
-  .glass, .surface, #code { border-color: var(--muted); }
+  .glass, .surface, #code, #access-key { border-color: var(--muted); }
 }

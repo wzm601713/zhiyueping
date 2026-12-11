@@ -4,3 +4,4 @@ h11==0.16.0
 comtypes==1.5.0
 Pillow==13.0.0
 PyAudioWPatch==0.2.12.8
+-r requirements-relay.txt

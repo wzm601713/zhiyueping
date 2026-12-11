@@ -1,0 +1,29 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      PHONEPAD_DOMAIN: "${PHONEPAD_DOMAIN:?Set PHONEPAD_DOMAIN in .env}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - relay
+
+  relay:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    environment:
+      PHONEPAD_ORIGIN: "https://${PHONEPAD_DOMAIN:?Set PHONEPAD_DOMAIN in .env}"
+      PHONEPAD_HOST_KEY: "${PHONEPAD_HOST_KEY:?Set PHONEPAD_HOST_KEY in .env}"
+      PHONEPAD_ACCESS_KEY: "${PHONEPAD_ACCESS_KEY:?Set PHONEPAD_ACCESS_KEY in .env}"
+
+volumes:
+  caddy-data:
+  caddy-config:

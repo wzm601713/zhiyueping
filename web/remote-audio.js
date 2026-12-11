@@ -72,7 +72,7 @@ class RemoteAudio {
   }
 
   connect(context) {
-    const socket = new WebSocket(`ws://${location.host}/audio`);
+    const socket = openPhonePadSocket("audio");
     socket.binaryType = "arraybuffer";
     this.socket = socket;
     socket.addEventListener("open", () => {

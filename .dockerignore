@@ -1,0 +1,9 @@
+*
+!deploy/
+!deploy/Dockerfile
+!relay_server.py
+!relay_protocol.py
+!requirements-relay.txt
+!web_assets.py
+!web/
+!web/**

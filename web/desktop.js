@@ -305,7 +305,7 @@ class RemoteDesktop {
   connect() {
     if (!this.visible || !this.enabled || !this.token || this.stream) return;
     this.waitForFrame("正在连接画面…");
-    const ws = new WebSocket(`ws://${location.host}/screen`);
+    const ws = openPhonePadSocket("screen");
     this.stream = ws;
     ws.addEventListener("open", () => {
       if (this.stream === ws) ws.send(JSON.stringify({type: "auth", token: this.token}));

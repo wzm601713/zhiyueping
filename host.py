@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address, ip_network
-from pathlib import Path
 from select import select
 from threading import BoundedSemaphore, Lock
 from time import monotonic
@@ -19,6 +18,7 @@ from wsproto.utilities import LocalProtocolError, RemoteProtocolError
 from mouse_input import DESKTOP_KEYS
 from screen_capture import ScreenFrames
 from system_audio import WasapiLoopback
+from web_assets import load_assets
 
 
 PORT = 8765
@@ -29,14 +29,7 @@ TEXT_LIMIT = 1024
 LOCAL_NETWORKS = tuple(map(ip_network, (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "127.0.0.0/8",
 )))
-WEB = Path(__file__).with_name("web")
-ASSETS = {
-    "/": ("index.html", "text/html; charset=utf-8"),
-    "/style.css": ("style.css", "text/css; charset=utf-8"),
-    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/desktop.js": ("desktop.js", "text/javascript; charset=utf-8"),
-    "/remote-audio.js": ("remote-audio.js", "text/javascript; charset=utf-8"),
-}
+RELAY_PEER = "公网浏览器"
 
 
 def is_local(address):
@@ -124,6 +117,8 @@ class Controller:
         self.desktop_buttons = set()
         self.desktop_deadline = 0
         self.closed = False
+        self.transport = None
+        self.relay_up = False
         self.new_code()
 
     def new_code(self):
@@ -148,6 +143,32 @@ class Controller:
                 self.sharing_screen = False
             self.reset_session()
 
+    def set_transport(self, ticket):
+        with self.lock:
+            if self.transport != ticket:
+                self.transport = ticket
+                self.relay_up = False
+                self.sharing_screen = False
+                self.reset_session()
+
+    def relay_ready(self, ticket):
+        with self.lock:
+            if self.closed or self.transport != ticket:
+                return False
+            self.relay_up = True
+            return True
+
+    def relay_lost(self, ticket):
+        with self.lock:
+            if self.transport == ticket:
+                self.relay_up = False
+                self.sharing_screen = False
+                self.reset_session()
+
+    def allows_transport(self, ticket):
+        with self.lock:
+            return not self.closed and self.transport == ticket
+
     def reset_session(self):
         self.close_screen()
         self.session = None
@@ -164,6 +185,8 @@ class Controller:
 
     def set_screen_share(self, enabled):
         with self.lock:
+            if enabled and self.transport is not None and not self.relay_up:
+                return
             if not self.closed and self.sharing_screen != enabled:
                 self.sharing_screen = enabled
                 self.reset_session()
@@ -265,10 +288,10 @@ class Controller:
                 return ("locked", "")
             return ("ready", self.code)
 
-    def pair(self, code, address):
+    def pair(self, code, address, ticket=None):
         with self.lock:
-            if self.closed:
-                return 503, {"error": "服务已关闭。"}
+            if self.closed or self.transport != ticket or (ticket is not None and not self.relay_up):
+                return 503, {"error": "此连接模式已停止。"}
             if self.session:
                 return 409, {"error": "已有设备配对，请在电脑端先断开。"}
             if self.attempts >= 8:
@@ -421,8 +444,7 @@ class LocalServer(ThreadingHTTPServer):
 
     def __init__(self, address, controller):
         self.controller = controller
-        self.assets = {url: ((WEB / name).read_bytes(), mimetype)
-                       for url, (name, mimetype) in ASSETS.items()}
+        self.assets = load_assets()
         self.slots = BoundedSemaphore(24)
         super().__init__(address, Handler)
 
@@ -470,6 +492,15 @@ class Handler(BaseHTTPRequestHandler):
     def same_origin(self):
         return self.valid_host() and self.headers.get("Origin") == f"http://{self.headers['Host']}"
 
+    def permits_mode(self):
+        self.ticket = self.headers.get("X-PhonePad-Bridge")
+        if self.ticket is not None and (
+            self.client_address[0] != "127.0.0.1" or self.connection.getsockname()[0] != "127.0.0.1"
+            or self.path not in ("/control", "/screen", "/audio")
+        ):
+            return False
+        return self.server.controller.allows_transport(self.ticket)
+
     def respond(self, status, body=b"", content_type="text/plain; charset=utf-8"):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -492,7 +523,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def do_GET(self):
-        if not self.valid_host():
+        if not self.valid_host() or not self.permits_mode():
             self.close_connection = True
             self.respond(403)
         elif self.path in ("/control", "/screen", "/audio"):
@@ -510,7 +541,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(404)
 
     def do_POST(self):
-        if self.path != "/pair" or not self.same_origin():
+        if self.path != "/pair" or not self.same_origin() or not self.permits_mode():
             self.close_connection = True
             self.respond(403)
             return
@@ -526,7 +557,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.respond(400)
             return
-        status, data = self.server.controller.pair(code, self.client_address[0])
+        status, data = self.server.controller.pair(code, self.client_address[0], self.ticket)
         self.respond(status, json.dumps(data).encode(), "application/json")
 
     def send_screen_frame(self, protocol, frames):
@@ -641,7 +672,8 @@ class Handler(BaseHTTPRequestHandler):
                         authorized = (message.get("type") == "auth"
                                       and isinstance(token, str)
                                       and re.fullmatch(r"[A-Za-z0-9_-]{43}", token)
-                                      and attach(token, self.client_address[0], self.connection))
+                                      and attach(token, RELAY_PEER if self.ticket else self.client_address[0],
+                                                 self.connection))
                         if not authorized:
                             self.wfile.write(protocol.send(CloseConnection(code=4001)))
                             return

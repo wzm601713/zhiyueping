@@ -1,4 +1,5 @@
 from pathlib import Path
+from secrets import token_urlsafe
 from threading import Thread
 import ctypes
 import sys
@@ -10,6 +11,8 @@ import qrcode
 
 from host import Controller, local_addresses, start_server
 from mouse_input import WindowsMouse
+from relay_agent import RelayAgent
+from relay_protocol import https_origin, valid_key
 from text_focus import WindowsTextFocus
 from windows_desktop import APP_ID, TITLE, TrayIcon, close_handle, set_foreground, set_startup, startup_enabled, take_instance
 
@@ -42,7 +45,7 @@ def qr_image(value, scale):
     qr.add_data(value)
     qr.make(fit=True)
     matrix = qr.get_matrix()
-    cell = max(3, round(5 * scale))
+    cell = max(1, min(round(5 * scale), round(204 * scale) // len(matrix)))
     size = len(matrix) * cell
     photo = tk.PhotoImage(width=size, height=size)
     photo.put("#ffffff", to=(0, 0, size, size))
@@ -67,12 +70,15 @@ class Desktop:
         self.qr_photo = None
         self.tray = None
         self.exiting = False
+        self.relay = None
+        self.relay_config = None
+        self.mode = tk.StringVar(value="lan")
         self.address = tk.StringVar()
         self.configure_style()
         root.title(TITLE)
-        root.minsize(round(690 * self.scale), round(460 * self.scale))
+        root.minsize(round(690 * self.scale), round(505 * self.scale))
         initial_width = round(720 * self.scale)
-        initial_height = round(497 * self.scale)
+        initial_height = round(535 * self.scale)
         root.geometry(f"{initial_width}x{initial_height}")
         root.configure(bg=self.palette["background"])
         root.protocol("WM_DELETE_WINDOW", self.hide)
@@ -85,7 +91,19 @@ class Desktop:
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text="手机触控板", style="Title.TLabel").pack(anchor="w")
         self.status = ttk.Label(frame, style="Status.TLabel")
-        self.status.pack(anchor="w", pady=(4, 14))
+        self.status.pack(anchor="w", pady=(4, 9))
+
+        modes = ttk.Frame(frame)
+        modes.pack(fill="x", pady=(0, 10))
+        segments = ttk.Frame(modes, style="Share.TFrame", padding=2)
+        segments.pack(side="left")
+        for mode, label in (("lan", "局域网"), ("public", "公网")):
+            ttk.Radiobutton(
+                segments, text=label, value=mode, variable=self.mode, width=9,
+                style="Segment.TRadiobutton", command=self.select_mode,
+                takefocus=True,
+            ).pack(side="left")
+        self.relay_settings = ttk.Button(modes, text="服务器设置", command=self.configure_relay)
 
         card = ttk.Frame(frame, style="Card.TFrame", padding=15)
         card.pack(fill="both", expand=True)
@@ -126,7 +144,8 @@ class Desktop:
         footer.pack(fill="x", pady=(13, 0))
         self.refresh = ttk.Button(footer, text="刷新地址", command=self.refresh_addresses)
         self.refresh.pack(side="left")
-        ttk.Button(footer, text="退出程序", command=self.exit).pack(side="left", padx=(8, 0))
+        self.exit_action = ttk.Button(footer, text="退出程序", command=self.exit)
+        self.exit_action.pack(side="left", padx=(8, 0))
         self.action = ttk.Button(footer, text="刷新配对码", command=self.reset_pairing)
         self.action.pack(side="right")
 
@@ -173,6 +192,13 @@ class Desktop:
         style.configure("Stop.TButton", foreground=p["warning"])
         style.map("TButton", background=[("active", p["active"])],
                   foreground=[("disabled", p["muted"])])
+        style.layout("Segment.TRadiobutton", style.layout("TButton"))
+        style.configure("Segment.TRadiobutton", background=p["panel"], bordercolor=p["panel"],
+                        padding=(10, 6), relief="flat", focuscolor=p["accent"])
+        style.map("Segment.TRadiobutton", background=[
+            ("pressed", p["active"]), ("selected", p["card"]), ("active", p["active"]),
+        ])
+        style.configure("TEntry", fieldbackground=p["card"], foreground=p["ink"], padding=(7, 5))
         style.map("TCheckbutton", background=[("active", p["background"])],
                   indicatorbackground=[("selected", p["accent"]), ("!selected", p["card"])])
         style.configure("TCombobox", padding=(7, 5), arrowsize=13, arrowcolor=p["ink"],
@@ -183,10 +209,85 @@ class Desktop:
         self.root.option_add("*TCombobox*Listbox.foreground", p["ink"])
 
     def refresh_addresses(self):
-        self.addresses = [f"http://{address}:{self.server.server_port}" for address in local_addresses()]
+        if self.relay:
+            self.addresses = [self.relay.origin] if self.relay.state[0] == "online" else []
+        else:
+            self.addresses = [f"http://{address}:{self.server.server_port}" for address in local_addresses()]
         if self.selected_address not in self.addresses:
             self.selected_address = next(iter(self.addresses), "")
         self.update_pairing_links(*self.controller.snapshot())
+
+    def select_mode(self):
+        if self.mode.get() == "lan":
+            self.controller.set_transport(None)
+            if self.relay:
+                self.relay.close()
+                self.relay = None
+            self.relay_settings.pack_forget()
+            self.refresh.pack(side="left", before=self.exit_action)
+            self.refresh_addresses()
+        elif not self.relay:
+            if self.relay_config:
+                self.start_relay(*self.relay_config)
+            else:
+                self.mode.set("lan")
+                self.configure_relay()
+
+    def start_relay(self, origin, key):
+        ticket = token_urlsafe(32)
+        self.controller.set_transport(ticket)
+        if self.relay:
+            self.relay.close()
+        self.relay_config = (origin, key)
+        self.relay = RelayAgent(self.controller, self.server.server_port, origin, key, ticket)
+        self.mode.set("public")
+        self.refresh.pack_forget()
+        self.relay_settings.pack(side="right")
+        self.refresh_addresses()
+        self.relay.start()
+
+    def configure_relay(self):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("公网服务器")
+        dialog.configure(bg=self.palette["background"])
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        frame = ttk.Frame(dialog, padding=18)
+        frame.pack(fill="both", expand=True)
+        last_origin, last_key = self.relay_config or ("", "")
+        origin = tk.StringVar(value=last_origin)
+        key = tk.StringVar(value=last_key)
+        ttk.Label(frame, text="HTTPS 服务器地址").pack(anchor="w")
+        address = ttk.Entry(frame, textvariable=origin, width=40)
+        address.pack(fill="x", pady=(4, 12))
+        ttk.Label(frame, text="主机密钥").pack(anchor="w")
+        ttk.Entry(frame, textvariable=key, show="•", width=40).pack(fill="x", pady=(4, 8))
+        hint = ttk.Label(frame, text="填写服务器的 PHONEPAD_HOST_KEY。", style="Status.TLabel")
+        hint.pack(anchor="w")
+
+        def save():
+            try:
+                endpoint = https_origin(origin.get())
+            except ValueError:
+                hint.configure(text="请输入 HTTPS 地址，例如 https://pad.example.com。",
+                               style="Warning.Status.TLabel")
+                return
+            credential = key.get().strip()
+            if not valid_key(credential):
+                hint.configure(text="请输入服务器生成的 43 位主机密钥。", style="Warning.Status.TLabel")
+                return
+            dialog.destroy()
+            self.start_relay(endpoint, credential)
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill="x", pady=(14, 0))
+        ttk.Button(buttons, text="连接中继", command=save).pack(side="right")
+        ttk.Button(buttons, text="取消", command=dialog.destroy).pack(side="right", padx=(0, 8))
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        dialog.bind("<Return>", lambda _event: save())
+        dialog.wait_visibility()
+        dialog.grab_set()
+        address.focus_set()
 
     def update_pairing_links(self, state, detail):
         ready = state == "ready" and bool(self.addresses)
@@ -212,7 +313,7 @@ class Desktop:
                 "connected": "已有设备配对",
                 "away": "已有设备配对",
                 "locked": "请刷新配对码",
-            }.get(state, "请连接局域网")
+            }.get(state, "等待公网中继" if self.relay else "请连接局域网")
             self.qr.configure(image="", text=hint)
             self.qr_photo = None
 
@@ -242,9 +343,14 @@ class Desktop:
         self.controller.set_screen_share(False)
 
     def update_status(self):
+        relay_state = self.relay.state if self.relay else None
+        if self.relay:
+            addresses = [self.relay.origin] if relay_state[0] == "online" else []
+            self.addresses = addresses
+            self.selected_address = next(iter(addresses), "")
         state, detail = self.controller.snapshot()
         sharing, viewing = self.controller.screen_status()
-        snapshot = (state, detail, bool(self.addresses), sharing, viewing)
+        snapshot = (state, detail, tuple(self.addresses), sharing, viewing, relay_state)
         if self.status_value != snapshot:
             self.status_value = snapshot
             status = {
@@ -253,14 +359,21 @@ class Desktop:
                 "ready": "等待配对 · 两台设备须在同一局域网",
                 "locked": "配对尝试过多，请刷新配对码",
             }[state]
-            if not self.addresses and state == "ready":
+            if relay_state:
+                if relay_state[0] != "online":
+                    status = relay_state[1]
+                elif state == "ready":
+                    status = "公网已就绪 · 等待配对"
+            elif not self.addresses and state == "ready":
                 status = "未找到局域网地址，连上网络后点击「刷新地址」"
             style = {
                 "connected": "Online.Status.TLabel",
                 "locked": "Warning.Status.TLabel",
             }.get(state, "Status.TLabel")
+            if relay_state and relay_state[0] == "error":
+                style = "Warning.Status.TLabel"
             self.status.configure(text=status, style=style)
-            self.code.configure(text=" ".join(detail) if state == "ready" else "— — — — — —")
+            self.code.configure(text=" ".join(detail) if state == "ready" and self.addresses else "— — — — — —")
             self.update_pairing_links(state, detail)
             self.action.configure(text="断开设备" if state in ("connected", "away") else "刷新配对码")
             self.share_label.configure(
@@ -269,7 +382,8 @@ class Desktop:
                 style="Active.Share.TLabel" if sharing else "Share.TLabel",
             )
             self.share_action.configure(text="停止屏幕共享" if sharing else "开启屏幕共享",
-                                        style="Stop.TButton" if sharing else "TButton")
+                                        style="Stop.TButton" if sharing else "TButton",
+                                        state="normal" if not relay_state or self.addresses else "disabled")
             if self.tray:
                 self.tray.set_sharing(sharing)
         self.root.after(200, self.update_status)
@@ -300,6 +414,8 @@ class Desktop:
             return
         self.exiting = True
         self.controller.revoke(closing=True)
+        if self.relay:
+            self.relay.close()
         if self.controller.text_focus:
             self.controller.text_focus.stop.set()
         if self.tray:
