@@ -265,7 +265,7 @@ class Desktop:
             self.action.configure(text="断开设备" if state in ("connected", "away") else "刷新配对码")
             self.share_label.configure(
                 text=("主屏幕正在共享" if viewing else "共享已开启 · 等待配对设备打开桌面")
-                if sharing else "共享主屏幕 · 配对设备可以观看并操作",
+                if sharing else "共享主屏幕 · 配对设备可操作并播放系统声音",
                 style="Active.Share.TLabel" if sharing else "Share.TLabel",
             )
             self.share_action.configure(text="停止屏幕共享" if sharing else "开启屏幕共享",

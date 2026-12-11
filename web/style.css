@@ -242,6 +242,14 @@ h1 { font-size: 1.25rem; letter-spacing: -.035em; }
   box-shadow: none;
 }
 .remote-dock .glass:focus-visible { outline-color: #9be5d2; }
+.remote-audio-toggle[aria-pressed="true"] {
+  border-color: var(--brand);
+  background: var(--active);
+}
+.remote-dock .remote-audio-toggle[aria-pressed="true"] {
+  border-color: #9be5d2;
+  background: #23584f;
+}
 .remote-stage.is-mobile-fullscreen .remote-layout {
   grid-template: minmax(0, 1fr) / minmax(0, 1fr) auto;
 }

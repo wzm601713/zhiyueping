@@ -53,6 +53,13 @@ class RemoteDesktop {
     this.fullscreenExit = document.getElementById("remote-fullscreen-exit");
     this.fitButton = document.getElementById("remote-fullscreen-fit");
     this.keyButtons = [this.keyButton, document.getElementById("remote-fullscreen-keys")];
+    this.audio = new RemoteAudio({
+      buttons: [document.getElementById("remote-audio-toggle"), document.getElementById("remote-fullscreen-audio")],
+      status: document.getElementById("remote-audio-status"),
+      bindButton: bindDesktopButton,
+      token: () => this.token,
+      feedback: (message) => this.feedback(message),
+    });
     this.enabled = false;
     this.visible = false;
     this.immersive = false;
@@ -279,6 +286,7 @@ class RemoteDesktop {
 
   clearFrame() {
     this.ready = false;
+    this.audio.setAvailable(false);
     this.updateKeyboardButtons(false);
     this.canvas.hidden = true;
     this.canvas.width = 1;
@@ -358,6 +366,7 @@ class RemoteDesktop {
       this.context.drawImage(image, 0, 0);
       if (!this.ready) {
         this.ready = true;
+        this.audio.setAvailable(true);
         this.canvas.hidden = false;
         this.placeholder.hidden = true;
         this.updateKeyboardButtons();

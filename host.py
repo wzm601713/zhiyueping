@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address, ip_network
 from pathlib import Path
+from select import select
 from threading import BoundedSemaphore, Lock
 from time import monotonic
 import errno
@@ -17,6 +18,7 @@ from wsproto.utilities import LocalProtocolError, RemoteProtocolError
 
 from mouse_input import DESKTOP_KEYS
 from screen_capture import ScreenFrames
+from system_audio import WasapiLoopback
 
 
 PORT = 8765
@@ -33,6 +35,7 @@ ASSETS = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/desktop.js": ("desktop.js", "text/javascript; charset=utf-8"),
+    "/remote-audio.js": ("remote-audio.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -106,6 +109,7 @@ class Session:
     connection: object = None
     screen: socket.socket | None = None
     screen_size: tuple[int, int] | None = None
+    audio: socket.socket | None = None
 
 
 class Controller:
@@ -174,6 +178,7 @@ class Controller:
             self.desktop_buttons.remove(button)
 
     def close_screen(self):
+        self.close_audio()
         if self.session and self.session.screen:
             stream = self.session.screen
             self.session.screen = None
@@ -183,6 +188,33 @@ class Controller:
             except OSError:
                 pass
         self.release_desktop_buttons()
+
+    def close_audio(self):
+        if self.session and self.session.audio:
+            stream = self.session.audio
+            self.session.audio = None
+            try:
+                stream.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def attach_audio(self, token, address, connection):
+        with self.lock:
+            if (not self.sharing_screen or not self.session or not self.session.screen_size
+                    or self.session.address != address or not hmac.compare_digest(self.session.token, token)):
+                return False
+            self.close_audio()
+            self.session.audio = connection
+            return True
+
+    def detach_audio(self, connection):
+        with self.lock:
+            if self.session and self.session.audio is connection:
+                self.session.audio = None
+
+    def audio_current(self, connection):
+        with self.lock:
+            return bool(self.sharing_screen and self.session and self.session.audio is connection)
 
     def attach_screen(self, token, address, connection):
         with self.lock:
@@ -209,6 +241,7 @@ class Controller:
                 return False
             self.session.screen_size = size
             if size is None:
+                self.close_audio()
                 self.release_desktop_buttons()
             return True
 
@@ -462,11 +495,11 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host():
             self.close_connection = True
             self.respond(403)
-        elif self.path in ("/control", "/screen"):
+        elif self.path in ("/control", "/screen", "/audio"):
             if not self.same_origin() or self.headers.get("Upgrade", "").lower() != "websocket":
                 self.respond(403)
                 return
-            self.serve_websocket(screen=self.path == "/screen")
+            self.serve_websocket()
         else:
             asset = self.server.assets.get(self.path)
             if asset:
@@ -512,7 +545,39 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(protocol.send(event))
         return True
 
-    def serve_websocket(self, *, screen):
+    def stream_audio(self, protocol):
+        controller = self.server.controller
+        self.connection.settimeout(1.5)
+        try:
+            with WasapiLoopback() as audio:
+                if not controller.audio_current(self.connection):
+                    return
+                ready = {"type": "audio-ready", "rate": audio.rate, "channels": audio.channels}
+                self.wfile.write(protocol.send(TextMessage(data=json.dumps(ready))))
+                while controller.audio_current(self.connection):
+                    if select([self.connection], [], [], 0)[0]:
+                        data = self.rfile.read1(4096)
+                        if not data:
+                            return
+                        protocol.receive_data(data)
+                        for event in protocol.events():
+                            if isinstance(event, CloseConnection):
+                                self.wfile.write(protocol.send(event.response()))
+                                return
+                            if isinstance(event, Ping):
+                                self.wfile.write(protocol.send(event.response()))
+                            if isinstance(event, (TextMessage, BytesMessage)):
+                                self.wfile.write(protocol.send(CloseConnection(code=1008)))
+                                return
+                    packet = audio.read()
+                    if packet and controller.audio_current(self.connection):
+                        self.wfile.write(protocol.send(BytesMessage(data=packet)))
+        except (OSError, ValueError, RuntimeError, ImportError, AttributeError):
+            if controller.audio_current(self.connection):
+                self.wfile.write(protocol.send(TextMessage(data='{"type":"audio-unavailable"}')))
+                self.wfile.write(protocol.send(CloseConnection(code=1011)))
+
+    def serve_websocket(self):
         self.close_connection = True
         protocol = WSConnection(ConnectionType.SERVER)
         try:
@@ -525,8 +590,13 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(400)
             return
         controller = self.server.controller
-        attach = controller.attach_screen if screen else controller.attach
-        detach = controller.detach_screen if screen else controller.detach
+        screen = self.path == "/screen"
+        audio = self.path == "/audio"
+        attach, detach = {
+            "/screen": (controller.attach_screen, controller.detach_screen),
+            "/audio": (controller.attach_audio, controller.detach_audio),
+            "/control": (controller.attach, controller.detach),
+        }[self.path]
         frames = ScreenFrames() if screen else None
         fragments = []
         size = 0
@@ -574,6 +644,9 @@ class Handler(BaseHTTPRequestHandler):
                                       and attach(token, self.client_address[0], self.connection))
                         if not authorized:
                             self.wfile.write(protocol.send(CloseConnection(code=4001)))
+                            return
+                        if audio:
+                            self.stream_audio(protocol)
                             return
                         response = ({"type": "screen-ready"} if screen else {
                             "type": "ready", "computer": socket.gethostname(),

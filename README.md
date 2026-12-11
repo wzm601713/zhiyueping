@@ -9,11 +9,13 @@
 3. 在画面内移动、点击、拖拽或滚动即操作被控电脑。点画面或「键盘」后可打字和使用常见快捷键。按 Shift + Esc 可释放键盘焦点。
 4. 在被控电脑窗口或系统托盘的右键菜单选择「停止屏幕共享」，立即撤销当前设备的画面和控制权限。
 
+在远程浏览器点「播放声音」即可听到被控电脑默认播放设备的输出。手机全屏时请点侧边栏的「声音」。点「静音」可关闭远程声音，停止共享也会同时结束声音。更换 Windows 默认播放设备后，重新打开远程声音即可。
+
 手机可以点「远程桌面」后再点「全屏」。PhonePad 会请求系统横屏。浏览器限制旋转时，网页会自动把桌面和工具栏横向显示。
 
 - 双指捏合或张开可缩放，两指一起移动可平移放大后的画面。点「适屏」可还原。
 - 单指轻点是鼠标左键。用一根手指滑动可拖拽，放大和平移后也能按当前画面定位。
-- 手机全屏时，「键盘」和「退出」位于桌面画面右侧的独立工具栏。浏览器支持原生全屏时可以隐藏地址栏，其余情况会使用网页的可用区域。
+- 手机全屏时，「声音」「键盘」和「退出」位于桌面画面右侧的独立工具栏。浏览器支持原生全屏时可以隐藏地址栏，其余情况会使用网页的可用区域。
 
 共享默认关闭，每次使用时需要在被控端开启。画面通过局域网 WebSocket 传输，请在可信的局域网使用。Windows 锁屏和安全桌面会限制画面采集与输入。
 
@@ -47,7 +49,7 @@ py -3.12 main.py
 ```powershell
 py -3.12 -m pip install pyinstaller==6.11.1
 py -3.12 -c "import os; from pathlib import Path; from comtypes.client import GetModule; GetModule(str(Path(os.environ['SystemRoot']) / 'System32' / 'UIAutomationCore.dll'))"
-py -3.12 -m PyInstaller --onedir --windowed --exclude-module numpy --hidden-import comtypes.gen.UIAutomationClient --hidden-import PIL.JpegImagePlugin --name PhonePad --icon phonepad.ico --add-data 'web;web' --add-data 'phonepad.ico;.' main.py
+py -3.12 -m PyInstaller --onedir --windowed --exclude-module numpy --hidden-import comtypes.gen.UIAutomationClient --hidden-import PIL.JpegImagePlugin --hidden-import _portaudiowpatch --name PhonePad --icon phonepad.ico --add-data 'web;web' --add-data 'phonepad.ico;.' main.py
 ```
 
 打包后，运行 `dist\PhonePad\PhonePad.exe`。请把相邻的 `_internal` 文件夹和程序放在一起。
