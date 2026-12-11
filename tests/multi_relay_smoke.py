@@ -131,10 +131,12 @@ async def check(origin, trust, run_id):
                                             timeout=aiohttp.ClientTimeout(total=9))
             browsers.append(Browser(origin, session))
         a, b, guest = browsers
-        user_a, user_b = ({"username": f"pp_{run_id}_{suffix}", "password": token_urlsafe(24)}
+        user_a, user_b = ({"username": f"pp_{run_id}_{suffix}", "password": token_urlsafe(6)}
                           for suffix in ("a", "b"))
-        assert b'id="account-form"' in await guest.request("GET", "", 200)
+        page = await guest.request("GET", "", 200)
+        assert b'id="account-form"' in page and b'minlength="8"' in page
         await guest.request("GET", "session", 401)
+        await guest.request("POST", "register", 400, {**user_a, "password": user_a["password"][:7]})
         await asyncio.gather(a.request("POST", "register", 200, user_a),
                              b.request("POST", "register", 200, user_b))
         assert (await a.request("GET", "session", 200))["username"] == user_a["username"]

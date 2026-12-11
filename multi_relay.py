@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from aiohttp import web
 
 from relay_accounts import (
-    Accounts, SESSION_SECONDS, password_bytes, password_hash, token_hash,
+    Accounts, MIN_PASSWORD_LENGTH, SESSION_SECONDS, password_bytes, password_hash, token_hash,
     username, valid_device, verify_password,
 )
 from relay_protocol import LANES, PUBLIC_PATH, https_origin, valid_key
@@ -69,7 +69,7 @@ class MultiRelay:
     def body_credentials(self, data, request, *, registering=False):
         name, secret = username(data.get("username")), password_bytes(data.get("password"))
         if not name or not secret:
-            return error("账号使用 3–32 位字母、数字或下划线，密码至少 12 个字符。", 400)
+            return error(f"账号使用 3–32 位字母、数字或下划线，密码至少 {MIN_PASSWORD_LENGTH} 个字符。", 400)
         # The configured reverse proxy overwrites X-Real-IP, and this app listens on loopback.
         peer = (request.headers.get("X-Real-IP") or request.remote or "")[:64]
         kind = "register" if registering else "login"

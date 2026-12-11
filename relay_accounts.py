@@ -10,6 +10,7 @@ from time import time
 
 
 SESSION_SECONDS = 7 * 86400
+MIN_PASSWORD_LENGTH = 8
 ACCOUNT_NAME = re.compile(r"[a-z0-9_]{3,32}")
 DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{16}")
 
@@ -20,7 +21,7 @@ def username(value):
 
 
 def password_bytes(value):
-    if not isinstance(value, str) or not 12 <= len(value) <= 128:
+    if not isinstance(value, str) or not MIN_PASSWORD_LENGTH <= len(value) <= 128:
         return None
     try:
         return value.encode("utf-8")
