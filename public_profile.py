@@ -44,8 +44,10 @@ def default_origin():
     app = Path(sys.executable if getattr(sys, "frozen", False) else __file__).parent
     try:
         return https_origin((app / "public-server.txt").read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return ""
+    except FileNotFoundError:
+        return "https://pad.example.com"
+    except (OSError, ValueError) as error:
+        raise ValueError("请检查安装目录中的 public-server.txt，填写有效的 HTTPS 地址。") from error
 
 
 @dataclass(frozen=True)

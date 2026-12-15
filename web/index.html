@@ -33,15 +33,20 @@
     </header>
 
     <section class="pair-view surface" id="account-view" aria-labelledby="account-title" hidden>
+      <div class="login-art" aria-hidden="true">
+        <div class="orbit"></div>
+        <div class="display-link"><i></i></div>
+        <div class="handset-link"><i></i></div>
+      </div>
       <form class="account-form" id="account-form" method="post">
         <h2 id="account-title">登录 PhonePad</h2>
         <label for="account-name">账号</label>
         <input id="account-name" autocomplete="username" autocapitalize="off" spellcheck="false"
-          minlength="3" maxlength="32" required>
+          placeholder="请输入账号" minlength="3" maxlength="32" required>
         <label for="account-password">密码</label>
         <div class="password-field">
           <input id="account-password" type="password" autocomplete="current-password"
-            minlength="8" maxlength="128" required>
+            placeholder="请输入密码" minlength="8" maxlength="128" required>
           <button type="button" class="password-visibility" id="account-password-visibility"
             aria-controls="account-password" aria-label="显示密码" aria-pressed="false" title="显示密码">
             <span class="eye-icon" aria-hidden="true"></span>

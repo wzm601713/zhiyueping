@@ -21,20 +21,20 @@ from host import Controller, local_addresses, start_server
 from mouse_input import WindowsMouse
 from public_profile import bind_computer, default_origin, load_lan_code, load_profile, save_lan_code, save_profile
 from relay_agent import RelayAgent
-from relay_protocol import PUBLIC_PATH, https_origin
+from relay_protocol import PUBLIC_PATH
 from text_focus import WindowsTextFocus
 from windows_desktop import APP_ID, TITLE, TrayIcon, close_handle, set_foreground, set_startup, startup_enabled, take_instance
 
 
 LIGHT = {
-    "background": "#edf3f1", "card": "#ffffff", "panel": "#deeee8",
-    "ink": "#142725", "muted": "#465c56", "accent": "#10645a",
-    "active": "#cae7dd", "warning": "#8e3a21",
+    "background": "#edf3ff", "card": "#ffffff", "panel": "#dce8ff",
+    "ink": "#0b2048", "muted": "#475f84", "accent": "#155ce0",
+    "active": "#c4ddff", "warning": "#a23232",
 }
 DARK = {
-    "background": "#101b1b", "card": "#192926", "panel": "#213c35",
-    "ink": "#edf9f4", "muted": "#adc5bd", "accent": "#9ce6d0",
-    "active": "#30564b", "warning": "#ffb5a3",
+    "background": "#080f22", "card": "#111f39", "panel": "#192f52",
+    "ink": "#f0f7ff", "muted": "#abc0dd", "accent": "#67dfff",
+    "active": "#234b79", "warning": "#ffb3a8",
 }
 
 
@@ -61,7 +61,7 @@ def qr_image(value, scale):
     for row, modules in enumerate(matrix):
         for column, dark in enumerate(modules):
             if dark:
-                photo.put("#122521", to=(column * cell, row * cell, (column + 1) * cell, (row + 1) * cell))
+                photo.put("#081b3b", to=(column * cell, row * cell, (column + 1) * cell, (row + 1) * cell))
     return photo
 
 
@@ -95,6 +95,23 @@ def button_surface(color, radius):
         return tk.PhotoImage(data=data.getvalue())
 
 
+def draw_header(canvas, scale):
+    width, height = canvas.winfo_width(), canvas.winfo_height()
+    canvas.delete("all")
+    canvas.create_rectangle(0, 0, width, height, fill="#0b1b3a", outline="")
+    for i in range(6):
+        y = height * (.14 + i * .145)
+        x = width * .48 + scale * (i % 3) * 14
+        end = x + (32 + i * 8) * scale
+        canvas.create_line(x - 90 * scale, y, x, y, x + 14 * scale, y - 14 * scale,
+                           end, y - 14 * scale, fill="#204577", width=scale)
+        canvas.create_oval(x - 3, y - 3, x + 3, y + 3, fill="#4284be", outline="")
+    for x, y in [(22, 29), (22, 55), (46, 29), (46, 55)]:
+        canvas.create_oval((x-3)*scale, (y-3)*scale, (x+3)*scale, (y+3)*scale, fill="#59e7fc", outline="")
+    canvas.create_line(*[n*scale for n in (22,55,22,29,46,29,46,42,32,42,32,55,46,55)],
+                       fill="#59e7fc", width=3*scale, joinstyle="round")
+
+
 class Desktop:
     def __init__(self, root, controller, server):
         self.root = root
@@ -117,9 +134,9 @@ class Desktop:
         self.address = tk.StringVar()
         self.configure_style()
         root.title(TITLE)
-        root.minsize(round(700 * self.scale), round(468 * self.scale))
-        initial_width = round(754 * self.scale)
-        initial_height = round(468 * self.scale)
+        root.minsize(round(742 * self.scale), round(490 * self.scale))
+        initial_width = round(800 * self.scale)
+        initial_height = round(516 * self.scale)
         root.geometry(f"{initial_width}x{initial_height}")
         root.configure(bg=self.palette["background"])
         root.protocol("WM_DELETE_WINDOW", self.hide)
@@ -128,17 +145,17 @@ class Desktop:
         if icon.exists():
             root.iconbitmap(default=str(icon))
 
-        frame = ttk.Frame(root, padding=(24, 20, 24, 16))
+        modes = tk.Canvas(root, height=round(86*self.scale), highlightthickness=0, bg="#0b1b3a")
+        modes.pack(fill="x")
+        modes.bind("<Configure>", lambda _: draw_header(modes, self.scale))
+        frame = ttk.Frame(root, padding=(22, 18, 22, 14))
         frame.pack(fill="both", expand=True)
-        modes = ttk.Frame(frame)
-        modes.pack(fill="x", pady=(0, 14))
-        identity = ttk.Frame(modes)
-        identity.pack(side="left", fill="x", expand=True)
-        ttk.Label(identity, text="PhonePad", style="Title.TLabel").pack(anchor="w")
-        self.status = ttk.Label(identity, style="Status.TLabel")
-        self.status.pack(anchor="w", pady=(2, 0))
+        ttk.Label(modes, text="PhonePad", style="Title.TLabel").place(
+            x=round(63*self.scale), rely=.5, anchor="w")
+        self.relay_settings = ttk.Button(modes, text="登录账号", style="Header.TButton", command=self.configure_relay)
+        self.relay_settings.place(relx=1, rely=.5, x=-round(22*self.scale), anchor="e")
         segments = ttk.Frame(modes, style="Share.TFrame", padding=3)
-        segments.pack(side="right")
+        segments.place(relx=1, rely=.5, x=-round(154*self.scale), anchor="e")
         for mode, label in (("lan", "局域网"), ("public", "公网")):
             ttk.Radiobutton(
                 segments, text=label, value=mode, variable=self.mode, width=9,
@@ -153,13 +170,21 @@ class Desktop:
         qr_box.grid(row=0, column=0, padx=(0, 20), sticky="nsew")
         qr_box.pack_propagate(False)
         self.qr = ttk.Label(qr_box, style="Card.TLabel", anchor="center")
-        self.qr.pack(fill="both", expand=True)
+        self.qr.place(relx=.5, rely=.5, anchor="center")
+        for x in (0, 1):
+            for y in (0, 1):
+                corner = tk.Canvas(qr_box, width=18, height=18, bg=self.palette["card"], highlightthickness=0)
+                corner.place(relx=x, rely=.5, y=round((y-.5)*204*self.scale), anchor=("s" if y else "n")+("e" if x else "w"))
+                corner.create_line(16-14*x, 2+14*y, 2+14*x, 2+14*y, 2+14*x, 16-14*y,
+                                   fill=self.palette["accent"], width=3)
         content = ttk.Frame(card, style="Card.TFrame")
         content.grid(row=0, column=1, sticky="ew")
 
         self.connection_title = ttk.Label(content, style="Heading.Card.TLabel")
         self.connection_title.pack(anchor="w")
-        self.pair_hint = ttk.Label(content, style="Muted.Card.TLabel")
+        self.status = ttk.Label(content, style="Muted.Card.TLabel")
+        self.status.pack(anchor="w", pady=(2, 5))
+        self.pair_hint = ttk.Label(content, style="Muted.Card.TLabel", wraplength=round(400*self.scale))
         self.pair_hint.pack(anchor="w", pady=(3, 0))
         address_row = ttk.Frame(content, style="Card.TFrame")
         address_row.pack(fill="x", pady=(10, 12))
@@ -179,7 +204,6 @@ class Desktop:
         self.device_paired = False
         self.action = ttk.Button(self.code_row, text="刷新配对码", command=self.reset_pairing, style="Card.TButton")
         self.action.pack(side="right")
-        self.relay_settings = ttk.Button(content, text="账号与服务器设置", command=self.configure_relay)
 
         sharing = rounded_panel(frame, self.palette, self.scale, style="Share.TFrame", color="panel",
                                 radius=16, padding=(10, 0), fill="x", pady=(12, 0))
@@ -222,7 +246,7 @@ class Desktop:
         style = ttk.Style(self.root)
         style.theme_use("clam")
         style.configure(".", background=p["background"], foreground=p["ink"], font=("Microsoft YaHei UI", 10))
-        style.configure("Title.TLabel", font=("Segoe UI", 22, "bold"))
+        style.configure("Title.TLabel", font=("Segoe UI", 21, "bold"), background="#0b1b3a", foreground="#f4fbff")
         style.configure("Heading.Card.TLabel", font=("Microsoft YaHei UI", 14, "bold"))
         style.configure("Status.TLabel", foreground=p["muted"])
         style.configure("Online.Status.TLabel", foreground=p["accent"])
@@ -233,11 +257,15 @@ class Desktop:
         style.configure("Active.Share.TLabel", foreground=p["warning"])
         style.configure("Card.TLabel", background=p["card"])
         style.configure("Muted.Card.TLabel", foreground=p["muted"])
+        style.configure("Online.Card.TLabel", foreground=p["accent"])
+        style.configure("Warning.Card.TLabel", foreground=p["warning"])
         style.configure("Code.TLabel", background=p["card"], foreground=p["accent"], font=("Consolas", 22, "bold"))
         radius = round(10 * self.scale)
-        self.surfaces = {name: button_surface(color, radius) for name, color in p.items()}
+        colors = {**p, "header": "#0b1b3a", "cyan": "#64e6ff", "ice": "#acf2ff"}
+        self.surfaces = {name: button_surface(color, radius) for name, color in colors.items()}
         for name, base, hover, ink, background in (
             ("TButton", "panel", "active", "ink", "background"),
+            ("Header.TButton", "cyan", "ice", "header", "header"),
             ("Card.TButton", "panel", "active", "ink", "card"),
             ("Primary.TButton", "accent", "ink", "card", "card"),
             ("Share.TButton", "card", "active", "accent", "panel"),
@@ -254,10 +282,13 @@ class Desktop:
                 ("Button.focus", {"sticky": "nsew", "children": [
                     ("Button.padding", {"sticky": "nsew", "children": [
                         ("Button.label", {"sticky": "nsew"})]})]})]})])
-            style.configure(name, padding=(10, 7), anchor="center", foreground=p[ink],
-                            background=p[background], focuscolor=p["muted"])
+            style.configure(name, padding=(10, 7), anchor="center", foreground=colors[ink],
+                            background=colors[background], focuscolor=p["muted"])
             style.map(name, foreground=[("disabled", p["muted"]), ("selected", p["accent"])])
-        style.configure("TEntry", fieldbackground=p["card"], foreground=p["ink"], padding=(7, 5))
+        style.configure("TEntry", fieldbackground=p["card"], foreground=p["ink"], padding=(12, 10),
+                        insertcolor=p["ink"], bordercolor=p["panel"], lightcolor=p["card"], darkcolor=p["card"])
+        style.map("TEntry", bordercolor=[("focus", p["accent"])])
+        style.configure("Password.TEntry", padding=(12, 10, round(48*self.scale), 10))
         style.configure("TCombobox", padding=(7, 9), arrowsize=13, arrowcolor=p["ink"],
                         selectforeground=p["ink"], selectbackground=p["active"])
         style.map("TCombobox", fieldbackground=[("readonly", p["card"])],
@@ -289,7 +320,6 @@ class Desktop:
             if self.relay:
                 self.relay.close()
                 self.relay = None
-            self.relay_settings.pack_forget()
             self.refresh.pack(side="right")
             self.refresh_addresses()
             self.remember_mode(False)
@@ -311,57 +341,68 @@ class Desktop:
                                 profile.key, ticket, device=profile.device, account_mode=True)
         self.mode.set("public")
         self.refresh.pack_forget()
-        self.relay_settings.pack(anchor="w")
         self.refresh_addresses()
         self.relay.start()
 
     def configure_relay(self):
+        saved = self.relay_config
+        try:
+            endpoint = saved.origin if saved else default_origin()
+        except ValueError as error:
+            messagebox.showerror("登录账号", str(error), parent=self.root)
+            return
         dialog = tk.Toplevel(self.root)
-        dialog.title("登录并绑定电脑")
+        dialog.withdraw()
+        dialog.attributes("-alpha", 0)
+        dialog.title("登录账号")
         dialog.configure(bg=self.palette["background"])
         dialog.transient(self.root)
         dialog.resizable(False, False)
-        frame = ttk.Frame(dialog, padding=18)
+        frame = ttk.Frame(dialog, padding=(24, 20))
         frame.pack(fill="both", expand=True)
-        saved = self.relay_config
-        origin = tk.StringVar(value=saved.origin if saved else default_origin())
         username = tk.StringVar(value=saved.username if saved else "")
         password = tk.StringVar()
-        ttk.Label(frame, text="HTTPS 服务器地址").pack(anchor="w")
-        address = ttk.Entry(frame, textvariable=origin, width=40)
-        address.pack(fill="x", pady=(4, 12))
-        ttk.Label(frame, text="公网账号").pack(anchor="w")
-        account = ttk.Entry(frame, textvariable=username, width=40)
-        account.pack(fill="x", pady=(4, 12))
+        ttk.Label(frame, text="登录账号").pack(anchor="w")
+        account = ttk.Entry(frame, textvariable=username, width=34)
+        account.pack(fill="x", pady=(6, 14))
         ttk.Label(frame, text="密码").pack(anchor="w")
-        password_row = ttk.Frame(frame)
-        password_row.pack(fill="x", pady=(4, 8))
-        password_entry = ttk.Entry(password_row, textvariable=password, show="•")
-        password_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        password_entry = ttk.Entry(frame, textvariable=password, show="•", style="Password.TEntry")
+        password_entry.pack(fill="x", pady=(6, 0))
+        eye = tk.Canvas(password_entry, width=round(40*self.scale), cursor="hand2", takefocus=True,
+                        background=self.palette["card"], highlightthickness=0)
+        eye.place(relx=1, x=-3, rely=.5, relheight=1, height=-6, anchor="e")
+
+        def draw_eye(event=None):
+            eye.delete("all")
+            x, y = eye.winfo_width()/2, eye.winfo_height()/2
+            s = self.scale
+            color = self.palette["accent" if eye.focus_get() == eye else "muted"]
+            eye.create_oval(x-10*s, y-6*s, x+10*s, y+6*s, outline=color, width=2*s)
+            eye.create_oval(x-3*s, y-3*s, x+3*s, y+3*s, fill=color, outline="")
+            if not password_entry.cget("show"):
+                eye.create_line(x-9*s, y+9*s, x+9*s, y-9*s, fill=color, width=2*s)
 
         def show_password(visible):
             password_entry.configure(show="" if visible else "•")
-            password_button.configure(text="👁 隐藏" if visible else "👁 显示")
+            draw_eye()
 
-        password_button = ttk.Button(password_row, text="👁 显示", width=8,
-                                     command=lambda: show_password(bool(password_entry.cget("show"))))
-        password_button.pack(side="right")
-        hint = ttk.Label(frame, text="登录绑定后，公网模式会自动共享桌面。", style="Status.TLabel")
-        hint.pack(anchor="w")
+        def toggle_password(event):
+            show_password(bool(password_entry.cget("show")))
+            if event.keysym != "space":
+                password_entry.focus_set()
+            return "break"
+
+        for event in ("<Configure>", "<FocusIn>", "<FocusOut>"):
+            eye.bind(event, draw_eye)
+        for event in ("<Button-1>", "<space>", "<Return>"):
+            eye.bind(event, toggle_password)
+        hint = ttk.Label(frame, text="", style="Status.TLabel", wraplength=round(330*self.scale))
+        hint.pack(anchor="w", pady=(4, 0))
         pending = False
         replies = SimpleQueue()
 
-        def server_origin():
-            try:
-                return https_origin(origin.get())
-            except ValueError:
-                hint.configure(text="请输入 HTTPS 地址，例如 https://pad.example.com。",
-                               style="Warning.Status.TLabel")
-
         def register():
-            endpoint = server_origin()
-            if endpoint:
-                webbrowser.open(endpoint + PUBLIC_PATH)
+            webbrowser.open(endpoint + PUBLIC_PATH)
 
         def cancel():
             if not pending:
@@ -377,7 +418,6 @@ class Desktop:
             pending = False
             if profile is None:
                 submit.configure(state="normal")
-                cancel_button.configure(state="normal")
                 hint.configure(text=failure, style="Warning.Status.TLabel")
                 return
             dialog.destroy()
@@ -389,9 +429,6 @@ class Desktop:
             nonlocal pending
             if pending:
                 return
-            endpoint = server_origin()
-            if endpoint is None:
-                return
             login, secret = username.get().strip().lower(), password.get()
             if not login or not secret:
                 hint.configure(text="请输入账号和密码。", style="Warning.Status.TLabel")
@@ -400,7 +437,6 @@ class Desktop:
             password.set("")
             pending = True
             submit.configure(state="disabled")
-            cancel_button.configure(state="disabled")
             hint.configure(text="正在验证账号并绑定此电脑…", style="Status.TLabel")
 
             def worker():
@@ -420,18 +456,27 @@ class Desktop:
             dialog.after(80, finish)
 
         buttons = ttk.Frame(frame)
-        buttons.pack(fill="x", pady=(14, 0))
+        buttons.pack(fill="x", pady=(4, 0))
         ttk.Button(buttons, text="注册账号", command=register).pack(side="left")
-        submit = ttk.Button(buttons, text="登录并绑定", command=save)
+        submit = ttk.Button(buttons, text="登录", width=14, style="Primary.TButton", command=save)
         submit.pack(side="right")
-        cancel_button = ttk.Button(buttons, text="取消", command=cancel)
-        cancel_button.pack(side="right", padx=(0, 8))
         dialog.protocol("WM_DELETE_WINDOW", cancel)
         dialog.bind("<Escape>", lambda _event: cancel())
         dialog.bind("<Return>", lambda _event: save())
+        dialog.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - dialog.winfo_reqwidth()) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - dialog.winfo_reqheight()) // 2
+        dialog.geometry(f"+{x}+{y}")
+        dialog.deiconify()
         dialog.wait_visibility()
+        # Tk geometry includes the native frame, while root coordinates use the client area.
+        x -= dialog.winfo_rootx() - x
+        y -= dialog.winfo_rooty() - y
+        dialog.geometry(f"+{x}+{y}")
+        dialog.update_idletasks()
+        dialog.attributes("-alpha", 1)
         dialog.grab_set()
-        (account if origin.get() else address).focus_set()
+        (password_entry if username.get() else account).focus_set()
 
     def pairing_link(self, address, code):
         if self.relay:
@@ -526,11 +571,11 @@ class Desktop:
             elif not self.addresses and state == "ready":
                 status = "未找到局域网地址，连上网络后点击「刷新地址」"
             style = {
-                "connected": "Online.Status.TLabel",
-                "locked": "Warning.Status.TLabel",
-            }.get(state, "Status.TLabel")
+                "connected": "Online.Card.TLabel",
+                "locked": "Warning.Card.TLabel",
+            }.get(state, "Muted.Card.TLabel")
             if relay_state and relay_state[0] == "error":
-                style = "Warning.Status.TLabel"
+                style = "Warning.Card.TLabel"
             self.status.configure(text=status, style=style)
             self.update_pairing_links(state, detail)
             self.show_sharing_controls(state, detail, sharing, viewing)

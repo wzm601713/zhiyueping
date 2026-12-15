@@ -44,6 +44,15 @@ class AccountPortal {
     this.logoutButton.addEventListener("click", () => this.logout());
     this.change.addEventListener("click", () => this.toggleForm());
     this.passwordVisibility.addEventListener("click", () => this.showPassword(this.password.type === "password"));
+    const fitLogin = () => {
+      const viewport = window.visualViewport;
+      if (!viewport || this.view.hidden) return;
+      const compact = innerHeight - viewport.height > 80 && viewport.scale === 1;
+      this.view.classList.toggle("compact-login", compact);
+      if (compact) this.view.parentElement.style.setProperty("--login-height", viewport.height + "px");
+    };
+    window.visualViewport?.addEventListener("resize", fitLogin);
+    this.view.addEventListener("focusin", fitLogin);
   }
 
   toggleForm() {
@@ -52,6 +61,8 @@ class AccountPortal {
     this.submit.textContent = this.registering ? "注册并登录" : "登录";
     this.change.textContent = this.registering ? "返回登录" : "注册账号";
     this.password.autocomplete = this.registering ? "new-password" : "current-password";
+    this.password.placeholder = this.registering ? "至少 8 个字符" : "请输入密码";
+    this.name.placeholder = this.registering ? "3 至 32 个字符" : "请输入账号";
     this.showPassword(false);
     this.displayError("");
     this.name.focus();
@@ -61,6 +72,7 @@ class AccountPortal {
     this.password.type = visible ? "text" : "password";
     this.passwordVisibility.setAttribute("aria-pressed", String(visible));
     this.passwordVisibility.title = visible ? "隐藏密码" : "显示密码";
+    this.passwordVisibility.setAttribute("aria-label", this.passwordVisibility.title);
   }
 
   displayError(message) {
