@@ -95,9 +95,38 @@ const anchor = "\u200b";
 const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter() : null;
 let editorViewport;
 let linkedCode = "";
+const pcView = matchMedia("(pointer: fine)").matches ||
+  (!matchMedia("(pointer: coarse)").matches && navigator.maxTouchPoints === 0);
+const themeButton = element("theme-toggle");
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+let preference = readStored("localStorage", "screen-theme");
+function renderTheme() {
+  const dark = preference ? preference === "dark" : systemDark.matches;
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  themeButton.title = dark ? "切换到浅色主题" : "切换到深色主题";
+  themeButton.setAttribute("aria-label", themeButton.title);
+}
+renderTheme();
+systemDark.addEventListener("change", renderTheme);
+themeButton.addEventListener("click", () => {
+  preference = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  store("localStorage", "screen-theme", preference);
+  renderTheme();
+});
+if (pcView) {
+  shell.classList.add("pc");
+  themeButton.hidden = false;
+  themeButton.before(element("remote-audio-toggle"), element("remote-fullscreen"));
+  connection.after(element("remote-status"));
+  const logout = element("account-logout");
+  logout.className = "glass toolbar-button";
+  settings.after(logout);
+}
+
 const manualCodeHint = codeHint.textContent;
 
 function setStatus(text, ready = false) {
+  if (pcView) element("pc-wait").textContent = ready ? "等待被控电脑开启屏幕共享…" : text;
   connection.textContent = text;
   connection.title = ready ? `已连接 · ${text}` : text;
   connection.classList.toggle("online", ready);
@@ -158,21 +187,23 @@ function showPair(message = "") {
   controlView.hidden = true;
   setComposer(false);
   shell.classList.remove("is-controlling");
+  element("pc-wait").hidden = true;
   document.querySelector("h1").textContent = "指跃屏";
   disconnect.hidden = true;
-  settings.hidden = !accountPortal?.signedIn;
+  settings.hidden = pcView || !accountPortal?.signedIn;
   setStatus(accountPortal?.signedIn ? "已登录 · " + accountPortal.username : "等待配对");
   notify("");
 }
 
 function showControls() {
   pairView.hidden = true;
-  controlView.hidden = false;
+  controlView.hidden = pcView;
   shell.classList.add("is-controlling");
-  document.querySelector("h1").textContent = "触控板";
-  settings.hidden = false;
+  element("pc-wait").hidden = !pcView;
+  document.querySelector("h1").textContent = pcView ? "远程桌面" : "触控板";
+  settings.hidden = pcView;
   disconnect.hidden = false;
-  openDesktopOnReady = accountPortal?.accountConnect() === true;
+  openDesktopOnReady = pcView || accountPortal?.accountConnect() === true;
   enableControls(false);
   setStatus("正在连接…");
   connect();
@@ -373,7 +404,7 @@ function applyPcFocus(state) {
   pcFocus = next;
   if (changed) {
     if (!composer.hidden) resetDraft();
-    if (online && next.editable && composer.hidden && mode !== "drag" && !remoteDesktop.visible) {
+    if (!pcView && online && next.editable && composer.hidden && mode !== "drag" && !remoteDesktop.visible) {
       setComposer(true, {activate: false, automatic: true});
     } else if (!next.editable && automaticComposer) {
       setComposer(false);
@@ -743,10 +774,10 @@ trackpad.addEventListener("keydown", (event) => {
 
 const phonePortrait = matchMedia("(pointer: coarse) and (orientation: portrait) and (min-height: 520px)");
 function arrangeControls() {
-  const combined = remoteDesktop.visible && phonePortrait.matches;
+  const combined = !pcView && remoteDesktop.visible && phonePortrait.matches;
   shell.classList.toggle("combined", combined);
-  controlView.hidden = !token || (remoteDesktop.visible && !combined);
-  document.querySelector("h1").textContent = remoteDesktop.visible ? "远程桌面" : token ? "触控板" : "指跃屏";
+  controlView.hidden = pcView || !token || (remoteDesktop.visible && !combined);
+  document.querySelector("h1").textContent = remoteDesktop.visible || (pcView && token) ? "远程桌面" : token ? "触控板" : "指跃屏";
 }
 phonePortrait.addEventListener("change", arrangeControls);
 

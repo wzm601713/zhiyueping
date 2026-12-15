@@ -171,7 +171,7 @@ class RemoteDesktop {
     if (enabled === this.enabled) return;
     this.enabled = enabled;
     if (!enabled) this.hide();
-    else if (matchMedia("(pointer: fine)").matches) this.open();
+    else if (document.querySelector(".shell.pc")) this.open();
     this.openButton.hidden = !enabled || this.visible;
   }
 
@@ -396,6 +396,7 @@ class RemoteDesktop {
       if (sizeChanged) {
         this.canvas.width = image.width;
         this.canvas.height = image.height;
+        this.canvas.style.setProperty("--frame-ratio", image.width / image.height);
       }
       this.context.drawImage(image, x, y);
       if (!this.ready) {
