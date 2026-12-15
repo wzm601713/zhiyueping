@@ -4,30 +4,24 @@ import os
 from pathlib import Path
 from subprocess import run
 import sys
-from urllib.request import urlopen
+from shutil import copyfile
 from zipfile import ZipFile
 
 from relay_accounts import Accounts
 from relay_protocol import https_origin
 
 
-VERSION = 18
-DIGEST = "7f5407fd0983fa18c2444884689e0fbf9b7d20c944998514fe2b56e8b84eb199"
-URL = f"https://pad.example.com/example-updates/PhonePad-v{VERSION}.exe"
+DIGEST = "9c7e5f7937ddc8ee555a33ab22344d37a0de79491de6c42af019268ba93051a6"
 
 
 def build_bundle(target, origin):
     origin = https_origin(origin)
-    cached = target.with_name(f"client-v{VERSION}.exe")
-    if not cached.exists() or sha256(cached.read_bytes()).hexdigest() != DIGEST:
-        with urlopen(URL, timeout=90) as response:
-            data = response.read(64 * 1024 * 1024)
-        if sha256(data).hexdigest() != DIGEST:
-            raise RuntimeError("客户端校验失败，已停止发布")
-        cached.write_bytes(data)
+    package = Path(__file__).with_name("client.zip")
+    if sha256(package.read_bytes()).hexdigest() != DIGEST:
+        raise RuntimeError("开源客户端包校验失败")
     stage = target.with_suffix(".tmp")
-    with ZipFile(stage, "w") as archive:
-        archive.write(cached, "指跃屏.exe")
+    copyfile(package, stage)
+    with ZipFile(stage, "a") as archive:
         archive.writestr("public-server.txt", origin)
     stage.replace(target)
 

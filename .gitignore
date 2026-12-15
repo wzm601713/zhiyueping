@@ -15,3 +15,5 @@ __pycache__/
 public-server.txt
 .env.*
 !.env.example
+
+!deploy/client.zip

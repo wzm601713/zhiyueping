@@ -15,7 +15,7 @@
 git clone --depth 1 https://gitee.com/wzm601713/wireless-keyboard-and-mouse.git zhiyueping && cd zhiyueping && bash deploy.sh
 ```
 
-输入实际域名，不带 https:// 或斜线。创建管理员账号，输入两次密码，输入时不会显示字符。首次启动需要下载镜像和约 31 MB 的客户端。Caddy 自动申请证书。脚本不会更改防火墙或 DNS。
+输入实际域名，不带 https:// 或斜线。创建管理员账号，输入两次密码，输入时不会显示字符。首次启动需下载容器镜像，Windows 客户端随仓库提供。Caddy 自动申请证书。脚本不会更改防火墙或 DNS。
 
 ## 3. 让第一台电脑上线
 
@@ -46,11 +46,11 @@ docker compose cp relay:/tmp/backup.db ./backup-$(date +%Y%m%d-%H%M%S).db
 
 ## 下载来源与隐私
 
-脚本从项目发布站获取固定版本的程序，校验 SHA-256 后打包。已缓存的相同版本可以复用。客户端检查更新仍访问项目发布站。账号和远程流量经所选中继传输，中继能接触转发内容，请使用可信服务器。内网模式仅限可信网络。
+部署脚本校验仓库内的开源客户端包，并写入自己的域名。无需连接外部更新站。账号和远程流量经所选中继传输，中继能接触转发内容，请使用可信服务器。内网模式仅限可信网络。
 
 ### 复用已有反向代理
 
 用 Python 3.12 安装 `requirements-relay.txt`，设置 `PHONEPAD_ORIGIN=https://你的服务器` 和 `PHONEPAD_DB=/持久化目录/phonepad.sqlite3`，然后运行 `python3 multi_relay.py`。它默认监听 `127.0.0.1:8080`。将 `/public/`（保留前缀）及其 WebSocket 升级转发到该进程，保留原始 `Host`，覆盖 `X-Forwarded-Proto` 为 `https`，并将 `X-Real-IP` 覆盖为客户端 IP。旧版单机中继仍可使用自己的入口及 `relay_server.py` 启动方式。
 
 
-手动部署时设置 PHONEPAD_BUNDLE 为可写的 ZIP 绝对路径。将 deploy/bootstrap.py 复制到项目根目录，在与服务相同的环境运行 python bootstrap.py，再启动中继。
+手动部署时设置 PHONEPAD_BUNDLE 为可写的 ZIP 绝对路径。将 deploy/bootstrap.py 和 deploy/client.zip 复制到项目根目录，在与服务相同的环境运行 python bootstrap.py，再启动中继。

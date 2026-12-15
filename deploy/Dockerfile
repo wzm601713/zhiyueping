@@ -11,3 +11,5 @@ RUN mkdir -p /data && chown 65534:65534 /data
 USER 65534:65534
 ENV PYTHONUNBUFFERED=1 PHONEPAD_DB=/data/phonepad.sqlite3
 CMD ["python", "multi_relay.py", "--listen", "0.0.0.0"]
+
+COPY deploy/client.zip ./client.zip

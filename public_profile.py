@@ -45,7 +45,7 @@ def default_origin():
     try:
         return https_origin((app / "public-server.txt").read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
-        return "https://pad.example.com"
+        raise ValueError("请在程序旁的 public-server.txt 中填写自己的 HTTPS 服务器地址。")
     except (OSError, ValueError) as error:
         raise ValueError("请检查安装目录中的 public-server.txt，填写有效的 HTTPS 地址。") from error
 

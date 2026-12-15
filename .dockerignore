@@ -12,3 +12,5 @@
 !web/**
 !admin/
 !admin/**
+
+!deploy/client.zip

@@ -582,7 +582,7 @@ class Desktop:
                 elif state == "ready":
                     status = "远程连接已就绪 · 等待设备连接"
             elif self.mode.get() == "public":
-                status = "尚未登录 · 请点击右上角「登录账号」"
+                status = "尚未登录 · 请点击右上角「登录账号」" if self.addresses else "请先配置 public-server.txt 或切换至内网"
             elif not self.addresses and state == "ready":
                 status = "未找到内网地址，连上网络后点击「刷新地址」"
             style = {
@@ -630,6 +630,8 @@ class Desktop:
                                     style="Stop.TButton" if sharing else "Share.TButton")
 
     def auto_check(self):
+        if not updater.BASE:
+            return
         self.check_update(automatic=True)
         self.root.after(6 * 60 * 60 * 1000, self.auto_check)
 

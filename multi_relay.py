@@ -61,7 +61,7 @@ class MultiRelay:
         self.attempts = Attempts()
         self.hash_slots = asyncio.Semaphore(3)
         self.admin_sessions = {}
-        self.updates = Path(os.environ.get("PHONEPAD_UPDATES", "/var/www/example-updates"))
+        self.updates = Path(os.environ.get("PHONEPAD_UPDATES", "/data/updates"))
         for name, mime in (("index.html", "text/html"), ("admin.js", "text/javascript"), ("admin.css", "text/css")):
             path = Path(__file__).with_name("admin") / name
             self.assets["/admin/" + ("" if name == "index.html" else name)] = (path.read_bytes(), mime + "; charset=utf-8")

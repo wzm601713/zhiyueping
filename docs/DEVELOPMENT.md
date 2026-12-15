@@ -36,4 +36,4 @@ py -3.12 -m PyInstaller --onefile --windowed --exclude-module numpy --hidden-imp
 
 在项目根目录运行 `py -3.12 -m unittest discover -s tests`。为 127.0.0.1 准备本地测试证书后运行 `py -3.12 tests/multi_relay_smoke.py --cert cert.pem --key key.pem --account-connect --admin`。使用临时数据库，勿提交证书私钥。
 
-自行发布时同步维护 updater.py 的签名公钥、更新地址及 deploy/bootstrap.py 的版本和摘要。不要提交签名私钥。
+自行发布时同步维护 updater.py 的签名公钥、更新地址及 deploy/bootstrap.py 的摘要。用打包后的指跃屏.exe 和依赖许可文件生成 deploy/client.zip，不能包含 public-server.txt 或个人配置。不要提交签名私钥。
