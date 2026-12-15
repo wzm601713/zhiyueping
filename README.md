@@ -29,7 +29,7 @@
 准备装有 Git、curl、Docker 和 Docker Compose 的 Linux 服务器。将域名指向服务器，确保 TCP 80 和 443 可用。在服务器终端粘贴整行。
 
 ```bash
-git clone --depth 1 https://gitee.com/wzm601713/wireless-keyboard-and-mouse.git zhiyueping && cd zhiyueping && bash deploy.sh
+git clone --depth 1 https://github.com/wzm601713/zhiyueping.git zhiyueping && cd zhiyueping && bash deploy.sh
 ```
 
 按提示输入域名和管理员账号密码。脚本准备客户端、启动服务并检查 HTTPS。完成后打开输出的用户入口即可下载带域名配置的 Windows 包。已有网站或使用宝塔时先看[自建指南](docs/DEPLOY.md)。

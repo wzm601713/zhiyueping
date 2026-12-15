@@ -12,7 +12,7 @@
 ## 2. 复制整行到服务器终端
 
 ```bash
-git clone --depth 1 https://gitee.com/wzm601713/wireless-keyboard-and-mouse.git zhiyueping && cd zhiyueping && bash deploy.sh
+git clone --depth 1 https://github.com/wzm601713/zhiyueping.git zhiyueping && cd zhiyueping && bash deploy.sh
 ```
 
 输入实际域名，不带 https:// 或斜线。创建管理员账号，输入两次密码，输入时不会显示字符。首次启动需下载容器镜像，Windows 客户端随仓库提供。Caddy 自动申请证书。脚本不会更改防火墙或 DNS。
