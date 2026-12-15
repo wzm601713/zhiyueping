@@ -124,7 +124,7 @@ async def simultaneous_control(first, second):
     await asyncio.gather(exercise(first, 11), exercise(second, 22))
 
 
-async def check(origin, trust, run_id, account_mode=False):
+async def check(origin, trust, run_id, account_mode=False, admin_key=None):
     hosts = []
     browsers = []
     sockets = []
@@ -211,6 +211,31 @@ async def check(origin, trust, run_id, account_mode=False):
             assert (await audio.receive_json(timeout=6))["type"] == "audio-ready"
             assert (await stream_message(audio)).data == PCM
         await asyncio.gather(media(a, id_a, token_a["token"]), media(b, id_b, token_b["token"]))
+        if admin_key:
+            await a.request("GET", "admin/users", 401)
+            await guest.request("POST", "admin/login", 401, {"key": token_urlsafe(32)})
+            await guest.request("POST", "admin/login", 200, {"key": admin_key})
+            await guest.request("POST", "admin/registration", 200, {"enabled": False})
+            assert not (await a.request("GET", "registration", 200))["registration"]
+            await a.request("POST", "register", 403, user_a)
+            await guest.request("POST", "admin/registration", 200, {"enabled": True})
+            rows = await guest.request("GET", "admin/users?q=" + user_a["username"].upper(), 200)
+            assert rows["total"] == 1 and rows["registration"]
+            row = rows["users"][0]
+            assert row["created"] and row["devices"] == 1
+            await guest.request("POST", "admin/user", 200, {"id": row["id"], "disabled": True})
+            assert (await stream_message(control_a)).type == WSMsgType.CLOSE
+            await a.request("GET", "session", 401)
+            await a.request("POST", "login", 403, user_a)
+            await a.request("POST", "agent/bind", 403, {**user_a, "name": "Test"}, browser=False)
+            await control_b.send_json({"type": "ping"})
+            assert (await control_b.receive_json(timeout=6))["type"] == "pong"
+            await guest.request("POST", "admin/user", 200, {"id": row["id"], "disabled": False})
+            await a.request("POST", "login", 200, user_a)
+            await guest.request("POST", "admin/logout", 200)
+            await guest.request("GET", "admin/users", 401)
+            print("Admin authorization, search, registration, revocation, isolation and restoration passed")
+            return
         if account_mode:
             replacement = await guest.request("POST", "connect", 200, target_a)
             replaced = await stream_message(control_a)
@@ -255,23 +280,30 @@ async def run(args):
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         origin = f"https://127.0.0.1:{listener.getsockname()[1]}"
+        admin_key = token_urlsafe(32) if args.admin else None
+        if admin_key:
+            from hashlib import sha256
+            (Path(temp) / "admin.sha256").write_text(sha256(admin_key.encode()).hexdigest())
         runner = web.AppRunner(create_app(origin, Path(temp) / "accounts.sqlite3"), access_log=None)
         await runner.setup()
         try:
             await web.SockSite(runner, listener, ssl_context=tls).start()
-            await check(origin, trust, args.run_id, args.account_connect)
+            await check(origin, trust, args.run_id, args.account_connect, admin_key)
         finally:
             await runner.cleanup()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--admin", action="store_true", help="Test administration on a temporary local relay")
     parser.add_argument("--origin")
     parser.add_argument("--account-connect", action="store_true")
     parser.add_argument("--cert")
     parser.add_argument("--key")
     parser.add_argument("--run-id", default=token_hex(5))
     options = parser.parse_args()
+    if options.admin and options.origin:
+        parser.error("--admin requires a local relay")
     if not options.origin and not (options.cert and options.key):
         parser.error("--origin or both --cert and --key are required")
     with patch("host.WasapiLoopback", Audio), patch(

@@ -81,15 +81,54 @@ class Accounts:
                 key_hash BLOB UNIQUE NOT NULL
             );
             CREATE INDEX IF NOT EXISTS devices_owner ON devices(owner);
+            CREATE TABLE IF NOT EXISTS preferences (
+                name TEXT PRIMARY KEY, value INTEGER NOT NULL
+            );
+            INSERT OR IGNORE INTO preferences VALUES ('registration', 1);
         """)
+        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(users)")}
+        if "disabled" not in columns:
+            self.db.execute("ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0")
+        if "created" not in columns:
+            self.db.execute("ALTER TABLE users ADD COLUMN created INTEGER")
+
+    def registration_open(self):
+        return bool(self.db.execute("SELECT value FROM preferences WHERE name='registration'").fetchone()[0])
+
+    def set_registration(self, enabled):
+        self.db.execute("UPDATE preferences SET value=? WHERE name='registration'", (enabled,))
+
+    def enabled(self, owner):
+        return self.db.execute("SELECT 1 FROM users WHERE id=? AND disabled=0", (owner,)).fetchone() is not None
+
+    def set_disabled(self, owner, disabled):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            result = self.db.execute("UPDATE users SET disabled=? WHERE id=?", (disabled, owner))
+            if disabled:
+                self.db.execute("DELETE FROM sessions WHERE owner=?", (owner,))
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        return bool(result.rowcount)
+
+    def list_users(self, query, page):
+        total = self.db.execute("SELECT count(*) FROM users WHERE instr(name, ?) > 0", (query,)).fetchone()[0]
+        rows = self.db.execute("""
+            SELECT id, name, created, disabled,
+                   (SELECT count(*) FROM devices WHERE owner=users.id) AS devices
+            FROM users WHERE instr(name, ?) > 0 ORDER BY id DESC LIMIT 25 OFFSET ?
+        """, (query, (page - 1) * 25))
+        return {"total": total, "users": [dict(row) for row in rows], "registration": self.registration_open()}
 
     def close(self):
         self.db.close()
 
     def create_user(self, name, salt, password):
         result = self.db.execute(
-            "INSERT OR IGNORE INTO users(name, salt, password) VALUES (?, ?, ?)",
-            (name, salt, password),
+            "INSERT OR IGNORE INTO users(name, salt, password, created) VALUES (?, ?, ?, ?)",
+            (name, salt, password, int(time())),
         )
         return result.lastrowid if result.rowcount else None
 
@@ -107,7 +146,7 @@ class Accounts:
     def session(self, tag):
         result = self.db.execute("""
             SELECT owner, name, tag, expires FROM sessions
-            JOIN users ON users.id = sessions.owner WHERE tag = ? AND expires > ?
+            JOIN users ON users.id = sessions.owner WHERE tag = ? AND expires > ? AND disabled=0
         """, (tag, time())).fetchone()
         return Login(*result) if result else None
 
@@ -145,7 +184,8 @@ class Accounts:
         return device, secret
 
     def device_for_key(self, key):
-        row = self.db.execute("SELECT id FROM devices WHERE key_hash = ?",
+        row = self.db.execute("SELECT devices.id FROM devices JOIN users ON users.id=devices.owner "
+                              "WHERE key_hash = ? AND users.disabled=0",
                               (token_hash(key),)).fetchone()
         return row["id"] if row else None
 

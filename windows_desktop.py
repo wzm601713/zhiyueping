@@ -8,7 +8,7 @@ from time import monotonic, sleep
 import winreg
 
 
-TITLE = "PhonePad"
+TITLE = "指跃屏"
 APP_ID = "PhonePad.LocalMouse"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 WINDOW_PROPERTY = f"{APP_ID}.Window"
@@ -224,7 +224,7 @@ class TrayIcon:
         if not menu:
             return
         try:
-            append_menu(menu, 0, self.OPEN, "打开 PhonePad")
+            append_menu(menu, 0, self.OPEN, "打开指跃屏")
             if self.is_sharing():
                 append_menu(menu, 0, self.STOP_SHARING, self.stop_sharing_label)
             append_menu(menu, 0x0800, 0, None)

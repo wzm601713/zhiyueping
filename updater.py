@@ -14,7 +14,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
-VERSION = 15
+VERSION = 16
 BASE = "https://pad.example.com/example-updates/"
 PUBLIC_KEY = bytes.fromhex("a8b4dda2d0bf495c4485cd09fcbbe583436566d6e586f4f507cbf7acdf201fcf")
 
@@ -58,20 +58,20 @@ def launch(executable, *args):
 
 def prepare(release, progress):
     current = Path(sys.executable)
-    if not getattr(sys, "frozen", False) or current.name.lower() != "phonepad.exe":
-        raise ValueError("请使用正式版 PhonePad.exe 进行更新")
+    if not getattr(sys, "frozen", False) or current.name.lower() not in ("phonepad.exe", "指跃屏.exe"):
+        raise ValueError("请使用正式版指跃屏 进行更新")
     with TemporaryDirectory(dir=current.parent, prefix=".phonepad-") as folder:
         candidate = Path(folder) / "PhonePad.exe"
         download(release, candidate, progress)
         # The new executable runs independently of the locked application file.
-        helper = current.with_name("PhonePad.update.exe")
+        helper = current.with_suffix(".update.exe")
         candidate.replace(helper)
     launch(helper, "--apply-update")
 
 
 def replace_and_restart(helper):
-    target = helper.with_name("PhonePad.exe")
-    if helper.name != "PhonePad.update.exe" or not target.is_file():
+    target = helper.with_name(helper.name.removesuffix(".update.exe") + ".exe")
+    if helper.name not in ("PhonePad.update.exe", "指跃屏.update.exe") or not target.is_file():
         raise ValueError("找不到原安装文件")
     with TemporaryDirectory(dir=target.parent, prefix=".phonepad-") as folder:
         backup = Path(folder) / "previous.exe"
@@ -102,7 +102,7 @@ def replace_and_restart(helper):
 
 
 def clean_helper():
-    helper = Path(sys.executable).with_name("PhonePad.update.exe")
+    helper = Path(sys.executable).with_suffix(".update.exe")
     if not helper.is_file() or helper.read_bytes() != Path(sys.executable).read_bytes():
         return
     for _ in range(60):

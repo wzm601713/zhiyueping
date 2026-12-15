@@ -9,3 +9,5 @@
 !web_assets.py
 !web/
 !web/**
+!admin/
+!admin/**

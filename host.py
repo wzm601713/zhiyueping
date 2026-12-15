@@ -29,7 +29,7 @@ TEXT_LIMIT = 1024
 LOCAL_NETWORKS = tuple(map(ip_network, (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "127.0.0.0/8",
 )))
-RELAY_PEER = "公网浏览器"
+RELAY_PEER = "远程浏览器"
 
 
 def is_local(address):

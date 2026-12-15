@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>指跃屏 · 用户管理</title>
+  <link rel="stylesheet" href="admin.css">
+  <script src="admin.js" defer></script>
+</head>
+<body>
+  <header><div><strong>指跃屏</strong> 管理后台<button hidden id="logout">退出管理</button></div></header>
+  <main>
+    <form hidden id="login" method="post">
+      <h1>管理员登录</h1>
+      <label for="key">管理密钥</label>
+      <input type="password" id="key" required autocomplete="current-password">
+      <button class="primary">登录后台</button>
+    </form>
+    <p role="alert" id="error" hidden></p>
+    <section hidden id="dashboard">
+      <label class="registration">
+        <span><b>允许新用户注册</b><small id="state"></small></span>
+        <input type="checkbox" role="switch" id="registration">
+      </label>
+      <div class="heading">
+        <h1>用户管理 <output id="total"></output></h1>
+        <input type="search" id="search" placeholder="搜索账号" aria-label="搜索账号" maxlength="32">
+      </div>
+      <article>
+        <div class="row titles"><span>账号</span><span>注册时间</span><span>电脑数</span><span>状态</span><span>操作</span></div>
+        <div id="users"></div>
+        <p id="empty" hidden>没有符合条件的账号</p>
+        <nav><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></nav>
+      </article>
+    </section>
+  </main>
+</body>
+</html>

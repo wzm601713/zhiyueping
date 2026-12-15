@@ -26,7 +26,7 @@ const inputHint = element("input-hint");
 const textStatus = element("text-status");
 const controls = ["left", "right", "scroll", "drag", "keyboard"].map(element);
 
-if (publicConnection && !accountRelay) element("pair-title").textContent = "公网配对";
+if (publicConnection && !accountRelay) element("pair-title").textContent = "远程配对";
 if (publicConnection && !accountRelay) {
   element("access-field").hidden = false;
   accessKey.disabled = false;
@@ -158,10 +158,10 @@ function showPair(message = "") {
   controlView.hidden = true;
   setComposer(false);
   shell.classList.remove("is-controlling");
-  document.querySelector("h1").textContent = "PhonePad";
+  document.querySelector("h1").textContent = "指跃屏";
   disconnect.hidden = true;
   settings.hidden = !accountPortal?.signedIn;
-  setStatus(accountPortal?.signedIn ? accountPortal.username : "等待配对");
+  setStatus(accountPortal?.signedIn ? "已登录 · " + accountPortal.username : "等待配对");
   notify("");
 }
 
@@ -746,7 +746,7 @@ function arrangeControls() {
   const combined = remoteDesktop.visible && phonePortrait.matches;
   shell.classList.toggle("combined", combined);
   controlView.hidden = !token || (remoteDesktop.visible && !combined);
-  document.querySelector("h1").textContent = remoteDesktop.visible ? "远程桌面" : token ? "触控板" : "PhonePad";
+  document.querySelector("h1").textContent = remoteDesktop.visible ? "远程桌面" : token ? "触控板" : "指跃屏";
 }
 phonePortrait.addEventListener("change", arrangeControls);
 

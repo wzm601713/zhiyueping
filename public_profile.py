@@ -84,7 +84,7 @@ def load_lan_code():
     except FileNotFoundError:
         return None
     if len(code) != 6 or not code.isdigit():
-        raise OSError("局域网配对码文件损坏")
+        raise OSError("内网配对码文件损坏")
     return code.decode("ascii")
 
 
@@ -120,7 +120,7 @@ async def bind_computer(origin, username, password, name, previous=None):
     except aiohttp.ClientConnectorCertificateError as failure:
         raise ValueError("服务器 HTTPS 证书校验失败。") from failure
     except (aiohttp.ClientError, OSError, TimeoutError) as failure:
-        raise ValueError("暂时无法联系公网服务器。") from failure
+        raise ValueError("暂时无法联系远程服务器。") from failure
     if status != 200:
         raise ValueError(data.get("error") or "服务器未提供多人版绑定服务。")
     device, key = data.get("device"), data.get("key")

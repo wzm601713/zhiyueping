@@ -57,7 +57,7 @@ class AccountPortal {
 
   toggleForm() {
     this.registering = !this.registering;
-    this.title.textContent = this.registering ? "注册 PhonePad" : "登录 PhonePad";
+    this.title.textContent = this.registering ? "注册 指跃屏" : "登录 指跃屏";
     this.submit.textContent = this.registering ? "注册并登录" : "登录";
     this.change.textContent = this.registering ? "返回登录" : "注册账号";
     this.password.autocomplete = this.registering ? "new-password" : "current-password";
@@ -105,6 +105,17 @@ class AccountPortal {
     this.setStatus("登录后选择电脑");
     this.showPassword(false);
     this.displayError(message);
+    this.registrationStatus();
+  }
+
+  async registrationStatus() {
+    try {
+      const {result, data} = await this.request("registration");
+      if (!result.ok || this.signedIn) return;
+      if (!data.registration && this.registering) this.toggleForm();
+      this.change.hidden = !data.registration;
+      document.getElementById("registration-note").hidden = data.registration;
+    } catch { /* Registration is also checked when the request is submitted. */ }
   }
 
   async authenticate(event) {
@@ -119,6 +130,7 @@ class AccountPortal {
       const {result, data} = await this.request(this.registering ? "register" : "login", "POST", payload);
       if (!result.ok) {
         this.displayError(data.error);
+        if (this.registering && result.status === 403) this.registrationStatus();
         return;
       }
       this.password.value = "";
@@ -224,8 +236,8 @@ class AccountPortal {
     this.pairSubmit.hidden = !showCode;
     this.pairSubmit.disabled = !device?.online;
     this.pairSubmit.textContent = this.connectLabel();
-    this.hint.textContent = !this.devices.length ? "在电脑上打开 PhonePad，选择公网并登录同一账号。"
-      : device && !device.online ? "请在电脑端开启公网模式，再点击刷新。" : "";
+    this.hint.textContent = !this.devices.length ? "在电脑上打开 指跃屏，选择远程连接并登录同一账号。"
+      : device && !device.online ? "请在电脑端开启远程连接，再点击刷新。" : "";
   }
 
   selected() {

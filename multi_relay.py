@@ -5,7 +5,7 @@ import asyncio
 from collections import OrderedDict
 import os
 from pathlib import Path
-from secrets import token_bytes
+from secrets import compare_digest, token_bytes, token_urlsafe
 from time import monotonic, time
 from urllib.parse import urlsplit
 
@@ -21,6 +21,8 @@ from web_assets import load_assets
 
 
 COOKIE = "__Secure-phonepad-session"
+ADMIN_COOKIE = "__Secure-zhiyue-admin"
+ADMIN_PATH = PUBLIC_PATH + "admin/"
 
 
 def error(text, status):
@@ -57,6 +59,77 @@ class MultiRelay:
         self.links = {}
         self.attempts = Attempts()
         self.hash_slots = asyncio.Semaphore(3)
+        self.admin_sessions = {}
+        key_file = Path(database).with_name("admin.sha256")
+        self.admin_digest = bytes.fromhex(key_file.read_text().strip()) if key_file.is_file() else None
+        for name, mime in (("index.html", "text/html"), ("admin.js", "text/javascript"), ("admin.css", "text/css")):
+            path = Path(__file__).with_name("admin") / name
+            self.assets["/admin/" + ("" if name == "index.html" else name)] = (path.read_bytes(), mime + "; charset=utf-8")
+
+    def admin(self, request):
+        if request.method != "GET":
+            self.browser(request)
+        value = request.cookies.get(ADMIN_COOKIE)
+        tag = token_hash(value) if valid_key(value) else None
+        if self.admin_sessions.get(tag, 0) <= monotonic():
+            raise web.HTTPUnauthorized()
+        return tag
+
+    async def admin_login(self, request):
+        self.browser(request)
+        peer = (request.headers.get("X-Real-IP") or request.remote or "")[:64]
+        if not self.attempts.allow(("admin", peer), 10):
+            return error("尝试过多，请稍后重试。", 429)
+        key = (await read_json(request)).get("key")
+        if not self.admin_digest or not valid_key(key) or not compare_digest(token_hash(key), self.admin_digest):
+            return error("管理密钥无效。", 401)
+        now = monotonic()
+        self.admin_sessions = {tag: expiry for tag, expiry in self.admin_sessions.items() if expiry > now}
+        value = token_urlsafe(32)
+        self.admin_sessions[token_hash(value)] = now + 3600
+        response = web.json_response({})
+        response.set_cookie(ADMIN_COOKIE, value, max_age=3600, secure=True, httponly=True,
+                            samesite="Strict", path=ADMIN_PATH)
+        return response
+
+    async def admin_logout(self, request):
+        self.admin_sessions.pop(self.admin(request), None)
+        response = web.json_response({})
+        response.set_cookie(ADMIN_COOKIE, "", max_age=0, secure=True, httponly=True, path=ADMIN_PATH)
+        return response
+
+    async def admin_users(self, request):
+        self.admin(request)
+        query = request.query.get("q", "").strip().lower()
+        page = request.query.get("page", "1")
+        if len(query) > 32 or not page.isascii() or not page.isdigit() or len(page) > 7 or int(page) < 1:
+            raise web.HTTPBadRequest()
+        return web.json_response(self.db.list_users(query, int(page)))
+
+    async def registration_status(self, request):
+        return web.json_response({"registration": self.db.registration_open()})
+
+    async def change_registration(self, request):
+        self.admin(request)
+        enabled = (await read_json(request)).get("enabled")
+        if type(enabled) is not bool:
+            raise web.HTTPBadRequest()
+        self.admin(request)
+        self.db.set_registration(enabled)
+        return await self.registration_status(request)
+
+    async def change_user(self, request):
+        self.admin(request)
+        data = await read_json(request)
+        owner, disabled = data.get("id"), data.get("disabled")
+        if type(owner) is not int or not 0 < owner < 2**63 or type(disabled) is not bool:
+            raise web.HTTPBadRequest()
+        self.admin(request)
+        if not self.db.set_disabled(owner, disabled):
+            return error("找不到该用户。", 404)
+        if disabled:
+            await asyncio.gather(*(self.stop_link(row["id"]) for row in self.db.devices(owner)))
+        return web.json_response({"disabled": disabled})
 
     def browser(self, request):
         if request.headers.get("Origin") != self.origin:
@@ -88,9 +161,13 @@ class MultiRelay:
             matches = await asyncio.to_thread(verify_password, secret, row)
         if not matches:
             return error("账号或密码不正确。", 401)
+        if not self.db.enabled(row["id"]):
+            return error("账号已被禁用，请联系管理员。", 403)
         return row["id"], name
 
     def signed_in(self, owner, name):
+        if not self.db.enabled(owner):
+            return error("账号已被禁用，请联系管理员。", 403)
         response = web.json_response({"username": name})
         response.set_cookie(COOKIE, self.db.new_session(owner), max_age=SESSION_SECONDS,
                             path=PUBLIC_PATH, secure=True, httponly=True, samesite="Strict")
@@ -98,6 +175,8 @@ class MultiRelay:
 
     async def register_user(self, request):
         self.browser(request)
+        if not self.db.registration_open():
+            return error("管理员已暂停注册。", 403)
         credentials = self.body_credentials(await read_json(request), request, registering=True)
         if isinstance(credentials, web.Response):
             return credentials
@@ -105,6 +184,8 @@ class MultiRelay:
         salt = token_bytes(16)
         async with self.hash_slots:
             hashed = await asyncio.to_thread(password_hash, secret, salt)
+        if not self.db.registration_open():
+            return error("管理员已暂停注册。", 403)
         owner = self.db.create_user(name, salt, hashed)
         if owner is None:
             return error("此账号已被使用，请登录或换一个账号。", 409)
@@ -207,7 +288,7 @@ class MultiRelay:
         login = self.authorize_device(request, device)
         link = self.links.get(device)
         if link is None:
-            return error("电脑离线，请在电脑端打开公网模式。", 503)
+            return error("电脑离线，请在电脑端打开远程连接。", 503)
         return await link.pair_code(data.get("code"), owner=login.tag,
                                     active=lambda: self.still_authorized(login, device))
 
@@ -217,7 +298,7 @@ class MultiRelay:
         login = self.authorize_device(request, device)
         link = self.links.get(device)
         if link is None:
-            return error("电脑离线，请在电脑端打开公网模式。", 503)
+            return error("电脑离线，请在电脑端打开远程连接。", 503)
         return await link.connect_account(login.tag, lambda: self.still_authorized(login, device))
 
     async def viewer(self, request):
@@ -291,6 +372,12 @@ def create_app(origin, database):
     for path in relay.assets:
         app.router.add_get(prefix + path, relay.asset)
     app.router.add_get(prefix + "/session", relay.session)
+    app.router.add_get(prefix + "/registration", relay.registration_status)
+    app.router.add_post(ADMIN_PATH + "login", relay.admin_login)
+    app.router.add_post(ADMIN_PATH + "logout", relay.admin_logout)
+    app.router.add_get(ADMIN_PATH + "users", relay.admin_users)
+    app.router.add_post(ADMIN_PATH + "registration", relay.change_registration)
+    app.router.add_post(ADMIN_PATH + "user", relay.change_user)
     app.router.add_post(prefix + "/register", relay.register_user)
     app.router.add_post(prefix + "/login", relay.login_user)
     app.router.add_post(prefix + "/logout", relay.logout_user)

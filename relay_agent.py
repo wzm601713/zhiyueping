@@ -25,7 +25,7 @@ class RelayAgent:
             self.headers[ACCOUNT_CONNECT_HEADER] = "1"
         self.ticket = ticket
         self.ssl_context = ssl_context
-        self.state = ("connecting", "正在连接公网中继…")
+        self.state = ("connecting", "正在连接远程中继…")
         self.stopped = Event()
         self.lock = Lock()
         self.worker = None
@@ -62,7 +62,7 @@ class RelayAgent:
                         delay = 1
                     except aiohttp.WSServerHandshakeError as error:
                         if error.status == 403:
-                            self.state = ("error", "绑定已失效，请打开服务器设置重新登录。")
+                            self.state = ("unauthorized", "绑定已失效或账号被禁用，请点「登录账号」重新登录。")
                             return
                         if error.status == 409:
                             self.state = ("error", "中继已有主机在线，正在等待重连…")
@@ -91,7 +91,7 @@ class RelayAgent:
         async with management:
             if not self.controller.relay_ready(self.ticket):
                 return
-            self.state = ("online", "公网中继已连接")
+            self.state = ("online", "远程中继已连接")
             try:
                 async for message in management:
                     if message.type != aiohttp.WSMsgType.TEXT:

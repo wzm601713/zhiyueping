@@ -130,7 +130,8 @@ class Desktop:
         self.exiting = False
         self.relay = None
         self.relay_config = load_profile()
-        self.mode = tk.StringVar(value="lan")
+        self.logged_in = bool(self.relay_config)
+        self.mode = tk.StringVar(value="public" if not self.relay_config or self.relay_config.start_public else "lan")
         self.address = tk.StringVar()
         self.configure_style()
         root.title(TITLE)
@@ -150,13 +151,13 @@ class Desktop:
         modes.bind("<Configure>", lambda _: draw_header(modes, self.scale))
         frame = ttk.Frame(root, padding=(22, 18, 22, 14))
         frame.pack(fill="both", expand=True)
-        ttk.Label(modes, text="PhonePad", style="Title.TLabel").place(
+        ttk.Label(modes, text="指跃屏", style="Title.TLabel").place(
             x=round(63*self.scale), rely=.5, anchor="w")
         self.relay_settings = ttk.Button(modes, text="登录账号", style="Header.TButton", command=self.configure_relay)
         self.relay_settings.place(relx=1, rely=.5, x=-round(22*self.scale), anchor="e")
-        segments = ttk.Frame(modes, style="Share.TFrame", padding=3)
+        segments = ttk.Frame(modes, style="Modes.TFrame", padding=3)
         segments.place(relx=1, rely=.5, x=-round(154*self.scale), anchor="e")
-        for mode, label in (("lan", "局域网"), ("public", "公网")):
+        for mode, label in (("public", "远程连接"), ("lan", "内网")):
             ttk.Radiobutton(
                 segments, text=label, value=mode, variable=self.mode, width=9,
                 style="Segment.TRadiobutton", command=self.select_mode,
@@ -197,7 +198,7 @@ class Desktop:
         self.copy = ttk.Button(address_row, text="复制链接", width=8, command=self.copy_address, style="Primary.TButton")
         self.copy.pack(side="right")
 
-        self.code_label = ttk.Label(content, text="局域网配对码", style="Muted.Card.TLabel")
+        self.code_label = ttk.Label(content, text="内网配对码", style="Muted.Card.TLabel")
         self.code_row = ttk.Frame(content, style="Card.TFrame")
         self.code = ttk.Label(self.code_row, style="Code.TLabel", padding=(0, 2))
         self.code.pack(side="left")
@@ -227,10 +228,7 @@ class Desktop:
         except OSError:
             messagebox.showwarning(TITLE, "无法更新开机自启路径，请在托盘菜单中重新设置。", parent=root)
 
-        if self.relay_config and self.relay_config.start_public:
-            self.start_relay(self.relay_config)
-        else:
-            self.refresh_addresses()
+        self.select_mode()
         try:
             self.tray = TrayIcon(root, icon, self.show, self.exit,
                                  self.stop_screen_share, self.controller.screen_shared,
@@ -246,7 +244,7 @@ class Desktop:
         style = ttk.Style(self.root)
         style.theme_use("clam")
         style.configure(".", background=p["background"], foreground=p["ink"], font=("Microsoft YaHei UI", 10))
-        style.configure("Title.TLabel", font=("Segoe UI", 21, "bold"), background="#0b1b3a", foreground="#f4fbff")
+        style.configure("Title.TLabel", font=("Microsoft YaHei UI", 19, "bold"), background="#0b1b3a", foreground="#f4fbff")
         style.configure("Heading.Card.TLabel", font=("Microsoft YaHei UI", 14, "bold"))
         style.configure("Status.TLabel", foreground=p["muted"])
         style.configure("Online.Status.TLabel", foreground=p["accent"])
@@ -261,7 +259,9 @@ class Desktop:
         style.configure("Warning.Card.TLabel", foreground=p["warning"])
         style.configure("Code.TLabel", background=p["card"], foreground=p["accent"], font=("Consolas", 22, "bold"))
         radius = round(10 * self.scale)
-        colors = {**p, "header": "#0b1b3a", "cyan": "#64e6ff", "ice": "#acf2ff"}
+        colors = {**p, "header": "#0b1b3a", "cyan": "#64e6ff", "ice": "#acf2ff",
+                  "track": "#192f52", "hover": "#284970", "selected": "#f1f7ff"}
+        style.configure("Modes.TFrame", background=colors["track"])
         self.surfaces = {name: button_surface(color, radius) for name, color in colors.items()}
         for name, base, hover, ink, background in (
             ("TButton", "panel", "active", "ink", "background"),
@@ -270,13 +270,13 @@ class Desktop:
             ("Primary.TButton", "accent", "ink", "card", "card"),
             ("Share.TButton", "card", "active", "accent", "panel"),
             ("Stop.TButton", "card", "active", "warning", "panel"),
-            ("Segment.TRadiobutton", "panel", "active", "ink", "panel"),
+            ("Segment.TRadiobutton", "track", "hover", "ice", "track"),
         ):
             surface = "PhonePad." + name
             style.element_create(surface, "image", self.surfaces[base],
                                  ("disabled", self.surfaces["panel"]),
+                                 ("selected", self.surfaces["selected"]),
                                  ("pressed", self.surfaces[hover]),
-                                 ("selected", self.surfaces["card"]),
                                  ("active", self.surfaces[hover]), border=radius, padding=0, sticky="nsew")
             style.layout(name, [(surface, {"sticky": "nsew", "children": [
                 ("Button.focus", {"sticky": "nsew", "children": [
@@ -284,7 +284,7 @@ class Desktop:
                         ("Button.label", {"sticky": "nsew"})]})]})]})])
             style.configure(name, padding=(10, 7), anchor="center", foreground=colors[ink],
                             background=colors[background], focuscolor=p["muted"])
-            style.map(name, foreground=[("disabled", p["muted"]), ("selected", p["accent"])])
+            style.map(name, foreground=[("disabled", p["muted"]), ("selected", colors["header"])])
         style.configure("TEntry", fieldbackground=p["card"], foreground=p["ink"], padding=(12, 10),
                         insertcolor=p["ink"], bordercolor=p["panel"], lightcolor=p["card"], darkcolor=p["card"])
         style.map("TEntry", bordercolor=[("focus", p["accent"])])
@@ -299,6 +299,11 @@ class Desktop:
     def refresh_addresses(self):
         if self.relay:
             self.addresses = [self.relay.origin] if self.relay.state[0] == "online" else []
+        elif self.mode.get() == "public":
+            try:
+                self.addresses = [default_origin()]
+            except ValueError:
+                self.addresses = []
         else:
             self.addresses = [f"http://{address}:{self.server.server_port}" for address in local_addresses()]
         if self.selected_address not in self.addresses:
@@ -328,8 +333,9 @@ class Desktop:
                 self.remember_mode(True)
                 self.start_relay(self.relay_config)
             else:
-                self.mode.set("lan")
-                self.configure_relay()
+                self.controller.set_transport(token_urlsafe(32), account_mode=True)
+                self.refresh.pack_forget()
+                self.refresh_addresses()
 
     def start_relay(self, profile):
         ticket = token_urlsafe(32)
@@ -337,6 +343,8 @@ class Desktop:
         if self.relay:
             self.relay.close()
         self.relay_config = profile
+        self.logged_in = True
+        self.status_value = None
         self.relay = RelayAgent(self.controller, self.server.server_port, profile.origin,
                                 profile.key, ticket, device=profile.device, account_mode=True)
         self.mode.set("public")
@@ -354,7 +362,7 @@ class Desktop:
         dialog = tk.Toplevel(self.root)
         dialog.withdraw()
         dialog.attributes("-alpha", 0)
-        dialog.title("登录账号")
+        dialog.title("已登录 · 切换账号" if self.logged_in else "登录账号")
         dialog.configure(bg=self.palette["background"])
         dialog.transient(self.root)
         dialog.resizable(False, False)
@@ -481,6 +489,8 @@ class Desktop:
     def pairing_link(self, address, code):
         if self.relay:
             return f"{address}{PUBLIC_PATH}#{self.relay.device}"
+        if self.mode.get() == "public":
+            return address + PUBLIC_PATH
         return f"{address}/#{code}"
 
     def update_pairing_links(self, state, detail):
@@ -507,7 +517,7 @@ class Desktop:
                 "connected": "已有设备配对",
                 "away": "已有设备配对",
                 "locked": "请刷新配对码",
-            }.get(state, "等待公网中继" if self.relay else "请连接局域网")
+            }.get(state, "等待远程中继" if self.relay else "请连接内网")
             self.qr.configure(image="", text=hint)
             self.qr_photo = None
 
@@ -554,49 +564,55 @@ class Desktop:
             self.selected_address = next(iter(addresses), "")
         state, detail = self.controller.snapshot()
         sharing, viewing = self.controller.screen_status()
-        snapshot = (state, detail, tuple(self.addresses), sharing, viewing, relay_state)
+        snapshot = (self.mode.get(), state, detail, tuple(self.addresses), sharing, viewing, relay_state)
         if self.status_value != snapshot:
             self.status_value = snapshot
+            if relay_state and relay_state[0] == "unauthorized":
+                self.logged_in = False
+            self.relay_settings.configure(text="已登录" if self.logged_in else "登录账号")
             status = {
                 "connected": f"已连接 · {detail}",
                 "away": "设备暂时离线，返回页面可重连",
-                "ready": "等待配对 · 两台设备须在同一局域网",
+                "ready": "等待配对 · 两台设备须在同一内网",
                 "locked": "配对尝试过多，请刷新配对码",
             }[state]
             if relay_state:
                 if relay_state[0] != "online":
                     status = relay_state[1]
                 elif state == "ready":
-                    status = "公网已就绪 · 登录账号即可连接"
+                    status = "远程连接已就绪 · 等待设备连接"
+            elif self.mode.get() == "public":
+                status = "尚未登录 · 请点击右上角「登录账号」"
             elif not self.addresses and state == "ready":
-                status = "未找到局域网地址，连上网络后点击「刷新地址」"
+                status = "未找到内网地址，连上网络后点击「刷新地址」"
             style = {
                 "connected": "Online.Card.TLabel",
                 "locked": "Warning.Card.TLabel",
             }.get(state, "Muted.Card.TLabel")
-            if relay_state and relay_state[0] == "error":
+            if relay_state and relay_state[0] in ("error", "unauthorized"):
                 style = "Warning.Card.TLabel"
             self.status.configure(text=status, style=style)
             self.update_pairing_links(state, detail)
             self.show_sharing_controls(state, detail, sharing, viewing)
             if self.tray:
-                self.tray.set_sharing(sharing, stop_label="停止公网访问" if self.relay else "停止屏幕共享")
+                self.tray.set_sharing(sharing, stop_label="停止远程访问" if self.relay else "停止屏幕共享")
         self.root.after(200, self.update_status)
 
     def show_sharing_controls(self, state, detail, sharing, viewing):
-        if self.relay:
-            self.connection_title.configure(text="公网连接")
-            self.pair_hint.configure(text=f"扫码后使用账号 {self.relay_config.username} 登录")
+        if self.mode.get() == "public":
+            self.connection_title.configure(text="远程连接")
+            self.pair_hint.configure(text=f"扫码后使用账号 {self.relay_config.username} 登录" if self.relay and self.logged_in
+                                     else "手机扫码注册，再用同一账号登录这台电脑")
             self.code_label.pack_forget()
             self.code_row.pack_forget()
             self.share_action.pack_forget()
             self.share_label.configure(
-                text="正在共享主屏幕 · 切换至局域网可停止公网访问" if viewing
-                else "公网桌面共享已就绪" if sharing else "连接公网后自动开启桌面共享",
+                text="正在共享主屏幕 · 切换至内网可停止远程访问" if viewing
+                else "远程桌面共享已就绪" if sharing else "远程连接建立后自动开启桌面共享",
                 style="Active.Share.TLabel" if sharing else "Share.TLabel",
             )
             return
-        self.connection_title.configure(text="局域网连接")
+        self.connection_title.configure(text="内网连接")
         self.pair_hint.configure(text="手机连接同一网络后扫码，或打开下方链接")
         if not self.code_label.winfo_manager():
             self.code_label.pack(anchor="w")
@@ -657,7 +673,7 @@ class Desktop:
                     self.available_release = value
                     self.footer_note.configure(text=f"发现新版 v{value[0]} · 安装后自动重启", style="Online.Status.TLabel")
                     self.install_button.pack(side="left", padx=(12, 0))
-                    if not automatic and messagebox.askyesno("发现新版本", f"下载并安装 PhonePad v{value[0]}（{value[1] / 1024**2:.1f} MB）？\n"
+                    if not automatic and messagebox.askyesno("发现新版本", f"下载并安装 指跃屏 v{value[0]}（{value[1] / 1024**2:.1f} MB）？\n"
                                            "安装时会断开当前连接并自动重启。", parent=self.root):
                         self.check_update(value)
                 else:
@@ -665,7 +681,7 @@ class Desktop:
                     self.install_button.pack_forget()
                     self.footer_note.configure(text="关闭窗口后在系统托盘运行", style="Status.TLabel")
                     if not automatic:
-                        messagebox.showinfo("检查更新", f"PhonePad v{updater.VERSION} 已是最新版本。", parent=self.root)
+                        messagebox.showinfo("检查更新", f"指跃屏 v{updater.VERSION} 已是最新版本。", parent=self.root)
                 return
             self.root.after(100, finish)
 
@@ -712,7 +728,7 @@ def main():
         try:
             updater.replace_and_restart(Path(sys.executable))
         except (OSError, ValueError) as error:
-            messagebox.showerror("更新失败", f"请重新打开 PhonePad。\n{error}")
+            messagebox.showerror("更新失败", f"请重新打开指跃屏。\n{error}")
         return
     start_in_tray = "--tray" in sys.argv[1:]
     mutex = take_instance(show_existing=not start_in_tray)
@@ -731,7 +747,7 @@ def main():
             try:
                 lan_code = load_lan_code()
             except OSError as error:
-                if not messagebox.askyesno(TITLE, f"无法读取局域网配对码。要重新生成吗？\n{error}", parent=root):
+                if not messagebox.askyesno(TITLE, f"无法读取内网配对码。要重新生成吗？\n{error}", parent=root):
                     root.destroy()
                     return
                 lan_code = None
@@ -740,7 +756,7 @@ def main():
                 save_lan_code(controller.lan_code)
             server = start_server(controller)
         except OSError as error:
-            messagebox.showerror(TITLE, f"无法启动局域网服务。\n{error}", parent=root)
+            messagebox.showerror(TITLE, f"无法启动内网服务。\n{error}", parent=root)
             root.destroy()
             return
         Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True).start()
