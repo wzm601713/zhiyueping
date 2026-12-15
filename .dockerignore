@@ -1,6 +1,7 @@
 *
 !deploy/
 !deploy/Dockerfile
+!deploy/bootstrap.py
 !relay_server.py
 !multi_relay.py
 !relay_accounts.py

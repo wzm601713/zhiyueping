@@ -131,6 +131,14 @@ class MultiRelay:
         return web.json_response({})
 
     async def download(self, request):
+        bundle = os.environ.get("PHONEPAD_BUNDLE")
+        if bundle:
+            if not Path(bundle).is_file():
+                return error("请在服务器上运行部署脚本生成客户端。", 503)
+            return web.FileResponse(bundle, headers={
+                "Content-Type": "application/zip",
+                "Content-Disposition": "attachment; filename=Zhiyueping-Windows.zip",
+            })
         try:
             manifest = json.loads((self.updates / "latest.json").read_text())
             version = int(manifest["version"])
