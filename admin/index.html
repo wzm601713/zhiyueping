@@ -9,14 +9,31 @@
   <script src="admin.js" defer></script>
 </head>
 <body>
-  <header><div><strong>指跃屏</strong> 管理后台<button hidden id="logout">退出管理</button></div></header>
+  <header><div><strong>指跃屏</strong><span>管理后台</span><button hidden id="change">修改密码</button><button hidden id="logout">退出管理</button></div></header>
   <main>
     <form hidden id="login" method="post">
       <h1>管理员登录</h1>
-      <label for="key">管理密钥</label>
-      <input type="password" id="key" required autocomplete="current-password">
+      <label for="username">管理员账号</label>
+      <input id="username" name="username" required autocomplete="username" autocapitalize="none" maxlength="32">
+      <label for="password">密码</label>
+      <input type="password" id="password" name="password" required autocomplete="current-password" maxlength="128">
       <button class="primary">登录后台</button>
     </form>
+    <dialog id="editor" aria-labelledby="edit-title">
+      <form method="post" id="edit-form">
+        <h1 id="edit-title"></h1>
+        <small id="warning"></small>
+        <label for="current">当前管理员密码</label>
+        <input type="password" id="current" required autocomplete="current-password" maxlength="128">
+        <label for="new-password">新密码</label>
+        <input type="password" id="new-password" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="8–128 个字符">
+        <label for="repeat">确认新密码</label>
+        <input type="password" id="repeat" required minlength="8" maxlength="128" autocomplete="new-password">
+        <small role="alert" class="danger" id="edit-error" hidden></small>
+        <div class="actions"><button type="button" id="cancel">取消</button><button class="primary" id="save">确认修改</button></div>
+      </form>
+    </dialog>
+    <p role="status" id="notice" hidden></p>
     <p role="alert" id="error" hidden></p>
     <section hidden id="dashboard">
       <label class="registration">

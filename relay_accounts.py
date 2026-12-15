@@ -62,6 +62,10 @@ class Accounts:
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA journal_mode = WAL")
         self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS administrator (
+                id INTEGER PRIMARY KEY CHECK(id=1),
+                name TEXT NOT NULL, salt BLOB NOT NULL, password BLOB NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY,
                 name TEXT UNIQUE NOT NULL,
@@ -91,6 +95,25 @@ class Accounts:
             self.db.execute("ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0")
         if "created" not in columns:
             self.db.execute("ALTER TABLE users ADD COLUMN created INTEGER")
+
+    def administrator(self):
+        return self.db.execute("SELECT name, salt, password FROM administrator WHERE id=1").fetchone()
+
+    def set_admin(self, name, salt, digest):
+        self.db.execute("INSERT OR REPLACE INTO administrator VALUES(1, ?, ?, ?)", (name, salt, digest))
+
+    def reset_password(self, owner, salt, digest):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            change = self.db.execute("UPDATE users SET salt=?, password=? WHERE id=?", (salt, digest, owner))
+            self.db.execute("DELETE FROM sessions WHERE owner=?", (owner,))
+            # Keep the device list, but require fresh authorization at each computer.
+            self.db.execute("UPDATE devices SET key_hash=randomblob(32) WHERE owner=?", (owner,))
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        return bool(change.rowcount)
 
     def registration_open(self):
         return bool(self.db.execute("SELECT value FROM preferences WHERE name='registration'").fetchone()[0])
@@ -192,3 +215,20 @@ class Accounts:
     def remove_device(self, owner, device):
         removed = self.db.execute("DELETE FROM devices WHERE id = ? AND owner = ?", (device, owner))
         return bool(removed.rowcount)
+
+
+if __name__ == "__main__":
+    import os
+    from getpass import getpass
+
+    account = username(input("管理员账号（3–32 位字母、数字或下划线）: "))
+    secret = password_bytes(getpass("新密码（8–128 个字符）: "))
+    if not account or not secret or secret != password_bytes(getpass("确认密码: ")):
+        raise SystemExit("账号或密码无效，或两次密码不一致。")
+    store = Accounts(os.environ.get("PHONEPAD_DB", "phonepad.sqlite3"))
+    try:
+        salt = token_bytes(16)
+        store.set_admin(account, salt, password_hash(secret, salt))
+    finally:
+        store.close()
+    print("管理员账号已保存。请重启中继以撤销旧会话。")

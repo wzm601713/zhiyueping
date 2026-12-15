@@ -9,6 +9,8 @@ let timer;
 
 function signedIn(active) {
   byId("login").hidden = active;
+  byId("change").hidden = !active;
+  if (!active) { byId("editor").close(); byId("notice").hidden = true; }
   byId("dashboard").hidden = byId("logout").hidden = !active;
   if (!active) {
     revision++;
@@ -60,8 +62,14 @@ function userRow(user) {
     finally { action.disabled = false; }
   };
   const date = user.created ? new Date(user.created * 1000).toLocaleString("zh-CN", {hour12: false}) : "未记录";
+  const reset = document.createElement("button");
+  reset.textContent = "重置密码";
+  reset.onclick = () => edit(user);
+  const buttons = document.createElement("div");
+  buttons.className = "actions";
+  buttons.append(reset, action);
   row.append(cell(user.name, "name"), cell(date, "date"), cell(user.devices + " 台", "count"),
-             cell(user.disabled ? "已禁用" : "正常", user.disabled ? "blocked" : "active"), action);
+             cell(user.disabled ? "已禁用" : "正常", user.disabled ? "blocked" : "active"), buttons);
   return row;
 }
 
@@ -90,10 +98,11 @@ async function load() {
 
 byId("login").onsubmit = async event => {
   event.preventDefault();
-  const key = byId("key");
+  const password = byId("password");
   try {
-    await request("login", {key: key.value.trim()});
-    key.value = "";
+    byId("notice").hidden = true;
+    await request("login", {username: byId("username").value.trim(), password: password.value});
+    password.value = "";
     await load();
   } catch (error) { fail(error); }
 };
@@ -119,3 +128,43 @@ search.oninput = () => {
 byId("prev").onclick = () => { page--; load(); };
 byId("next").onclick = () => { page++; load(); };
 window.addEventListener("pageshow", () => load());
+
+const editor = byId("editor");
+const editForm = byId("edit-form");
+let target = null;
+function edit(user) {
+  target = user;
+  editForm.reset();
+  for (const id of ["new-password", "repeat"]) byId(id).autocomplete = user ? "off" : "new-password";
+  byId("notice").hidden = byId("edit-error").hidden = true;
+  byId("edit-title").textContent = user ? "重置密码 · " + user.name : "修改管理员密码";
+  byId("warning").textContent = user
+    ? "该账号的远程连接将断开。电脑列表保留，每台电脑和浏览器都需要重新登录。"
+    : "修改后所有管理员会话将退出，请使用新密码登录。";
+  byId("save").textContent = user ? "确认重置" : "确认修改";
+  editor.showModal();
+  byId("current").focus();
+}
+byId("change").onclick = () => edit(null);
+byId("cancel").onclick = () => editor.close();
+editor.oncancel = event => { if (byId("save").disabled) event.preventDefault(); };
+editor.onclose = () => editForm.reset();
+editForm.onsubmit = async event => {
+  event.preventDefault();
+  const password = byId("new-password").value;
+  const payload = {password, current: byId("current").value};
+  const user = target;
+  if (user) payload.id = user.id;
+  byId("save").disabled = byId("cancel").disabled = true;
+  try {
+    if (password !== byId("repeat").value) throw new Error("两次输入的新密码不一致");
+    if (!await request(user ? "reset-password" : "password", payload)) return;
+    editor.close();
+    if (!user) signedIn(false);
+    byId("notice").textContent = user ? user.name + " 的密码已重置" : "管理员密码已修改，请重新登录";
+    byId("notice").hidden = false;
+  } catch (error) {
+    byId("edit-error").textContent = error.message;
+    byId("edit-error").hidden = false;
+  } finally { byId("save").disabled = byId("cancel").disabled = false; }
+};

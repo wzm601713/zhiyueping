@@ -1,11 +1,12 @@
 """Account-scoped PhonePad relay for an HTTPS reverse proxy."""
 
 import argparse
+import json
 import asyncio
 from collections import OrderedDict
 import os
 from pathlib import Path
-from secrets import compare_digest, token_bytes, token_urlsafe
+from secrets import token_bytes, token_urlsafe
 from time import monotonic, time
 from urllib.parse import urlsplit
 
@@ -60,8 +61,7 @@ class MultiRelay:
         self.attempts = Attempts()
         self.hash_slots = asyncio.Semaphore(3)
         self.admin_sessions = {}
-        key_file = Path(database).with_name("admin.sha256")
-        self.admin_digest = bytes.fromhex(key_file.read_text().strip()) if key_file.is_file() else None
+        self.updates = Path(os.environ.get("PHONEPAD_UPDATES", "/var/www/example-updates"))
         for name, mime in (("index.html", "text/html"), ("admin.js", "text/javascript"), ("admin.css", "text/css")):
             path = Path(__file__).with_name("admin") / name
             self.assets["/admin/" + ("" if name == "index.html" else name)] = (path.read_bytes(), mime + "; charset=utf-8")
@@ -80,9 +80,15 @@ class MultiRelay:
         peer = (request.headers.get("X-Real-IP") or request.remote or "")[:64]
         if not self.attempts.allow(("admin", peer), 10):
             return error("尝试过多，请稍后重试。", 429)
-        key = (await read_json(request)).get("key")
-        if not self.admin_digest or not valid_key(key) or not compare_digest(token_hash(key), self.admin_digest):
-            return error("管理密钥无效。", 401)
+        data = await read_json(request)
+        name, secret = username(data.get("username")), password_bytes(data.get("password"))
+        row = self.db.administrator()
+        if self.hash_slots.locked():
+            return error("服务器繁忙，请稍后重试。", 429)
+        async with self.hash_slots:
+            valid = await asyncio.to_thread(verify_password, secret or b"", row)
+        if not valid or name != row["name"] or row != self.db.administrator():
+            return error("管理员账号或密码不正确。", 401)
         now = monotonic()
         self.admin_sessions = {tag: expiry for tag, expiry in self.admin_sessions.items() if expiry > now}
         value = token_urlsafe(32)
@@ -91,6 +97,52 @@ class MultiRelay:
         response.set_cookie(ADMIN_COOKIE, value, max_age=3600, secure=True, httponly=True,
                             samesite="Strict", path=ADMIN_PATH)
         return response
+
+    async def change_password(self, request):
+        tag = self.admin(request)
+        data = await read_json(request)
+        current = password_bytes(data.get("current"))
+        new = password_bytes(data.get("password"))
+        own = request.path == ADMIN_PATH + "password"
+        owner = data.get("id")
+        if not own and (type(owner) is not int or not 0 < owner < 2**63):
+            raise web.HTTPBadRequest()
+        if not new or (own and current == new):
+            return error("新密码需为 8–128 个字符，且不能与当前管理员密码相同。", 400)
+        if self.hash_slots.locked() or not self.attempts.allow(("confirm", tag), 15):
+            return error("请求过多，请稍后重试。", 429)
+        admin = self.db.administrator()
+        salt = token_bytes(16)
+        async with self.hash_slots:
+            if not current or not await asyncio.to_thread(verify_password, current, admin):
+                return error("当前管理员密码不正确。", 403)
+            if current == new:
+                return error("不能使用管理员密码作为用户密码。", 400)
+            digest = await asyncio.to_thread(password_hash, new, salt)
+        self.admin(request)
+        if own:
+            self.db.set_admin(admin["name"], salt, digest)
+            response = await self.admin_logout(request)
+            self.admin_sessions.clear()
+            return response
+        if not self.db.reset_password(owner, salt, digest):
+            return error("找不到该用户。", 404)
+        await asyncio.gather(*(self.stop_link(row["id"]) for row in self.db.devices(owner)))
+        return web.json_response({})
+
+    async def download(self, request):
+        try:
+            manifest = json.loads((self.updates / "latest.json").read_text())
+            version = int(manifest["version"])
+            binary = self.updates / f"PhonePad-v{version}.exe"
+            if binary.stat().st_size != manifest["size"]:
+                raise ValueError
+        except (OSError, KeyError, ValueError, TypeError):
+            return error("安装包暂不可用，请稍后再试。", 503)
+        return web.FileResponse(binary, headers={
+            "Content-Type": "application/octet-stream",
+            "Content-Disposition": "attachment; filename=Zhiyueping.exe; filename*=UTF-8''%E6%8C%87%E8%B7%83%E5%B1%8F.exe",
+        })
 
     async def admin_logout(self, request):
         self.admin_sessions.pop(self.admin(request), None)
@@ -159,7 +211,7 @@ class MultiRelay:
         row = self.db.find_user(name)
         async with self.hash_slots:
             matches = await asyncio.to_thread(verify_password, secret, row)
-        if not matches:
+        if not matches or row != self.db.find_user(name):
             return error("账号或密码不正确。", 401)
         if not self.db.enabled(row["id"]):
             return error("账号已被禁用，请联系管理员。", 403)
@@ -190,6 +242,8 @@ class MultiRelay:
         if owner is None:
             return error("此账号已被使用，请登录或换一个账号。", 409)
         await self.revoke_browser(self.login(request))
+        if self.db.find_user(name)["password"] != hashed:
+            return error("密码已变更，请重新登录。", 401)
         return self.signed_in(owner, name)
 
     async def login_user(self, request):
@@ -197,7 +251,10 @@ class MultiRelay:
         identity = await self.authenticate(request, await read_json(request))
         if isinstance(identity, web.Response):
             return identity
+        verified = self.db.find_user(identity[1])
         await self.revoke_browser(self.login(request))
+        if self.db.find_user(identity[1]) != verified:
+            return error("密码已变更，请重新登录。", 401)
         return self.signed_in(*identity)
 
     async def revoke_browser(self, login):
@@ -373,6 +430,9 @@ def create_app(origin, database):
         app.router.add_get(prefix + path, relay.asset)
     app.router.add_get(prefix + "/session", relay.session)
     app.router.add_get(prefix + "/registration", relay.registration_status)
+    app.router.add_get(prefix + "/download", relay.download)
+    app.router.add_post(ADMIN_PATH + "password", relay.change_password)
+    app.router.add_post(ADMIN_PATH + "reset-password", relay.change_password)
     app.router.add_post(ADMIN_PATH + "login", relay.admin_login)
     app.router.add_post(ADMIN_PATH + "logout", relay.admin_logout)
     app.router.add_get(ADMIN_PATH + "users", relay.admin_users)

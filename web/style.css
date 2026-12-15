@@ -967,3 +967,16 @@ body:has(#account-view:not([hidden])) {
   .glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--field); }
   .glass, .surface, #code, #access-key { border-color: var(--muted); }
 }
+
+.login-links { display: flex; justify-content: space-evenly; align-items: center; gap: 5px; }
+.login-links #account-change { padding-inline: 4px; }
+.login-links #registration-note { font-size: 13px; flex: 1; }
+.download-client {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 44px; font-size: 14px; font-weight: 600; color: var(--brand); text-decoration: none;
+}
+.download-client::before { content: "↓"; border-bottom: 1.5px solid; line-height: 1; padding-inline: 2px; }
+.download-client:active { opacity: .62; }
+.device-view .device-field { grid-template-rows: auto minmax(0,1fr) auto auto; }
+.device-field .download-client { grid-row: 4; }
+@media (prefers-reduced-motion: no-preference) { .download-client { transition: opacity .15s; } }

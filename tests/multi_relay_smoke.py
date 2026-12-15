@@ -124,7 +124,7 @@ async def simultaneous_control(first, second):
     await asyncio.gather(exercise(first, 11), exercise(second, 22))
 
 
-async def check(origin, trust, run_id, account_mode=False, admin_key=None):
+async def check(origin, trust, run_id, account_mode=False, admin_password=None):
     hosts = []
     browsers = []
     sockets = []
@@ -211,10 +211,12 @@ async def check(origin, trust, run_id, account_mode=False, admin_key=None):
             assert (await audio.receive_json(timeout=6))["type"] == "audio-ready"
             assert (await stream_message(audio)).data == PCM
         await asyncio.gather(media(a, id_a, token_a["token"]), media(b, id_b, token_b["token"]))
-        if admin_key:
+        if admin_password:
             await a.request("GET", "admin/users", 401)
             await guest.request("POST", "admin/login", 401, {"key": token_urlsafe(32)})
-            await guest.request("POST", "admin/login", 200, {"key": admin_key})
+            admin = {"username": "admin", "password": admin_password}
+            await guest.request("POST", "admin/login", 401, user_a)
+            await guest.request("POST", "admin/login", 200, admin)
             await guest.request("POST", "admin/registration", 200, {"enabled": False})
             assert not (await a.request("GET", "registration", 200))["registration"]
             await a.request("POST", "register", 403, user_a)
@@ -232,6 +234,26 @@ async def check(origin, trust, run_id, account_mode=False, admin_key=None):
             assert (await control_b.receive_json(timeout=6))["type"] == "pong"
             await guest.request("POST", "admin/user", 200, {"id": row["id"], "disabled": False})
             await a.request("POST", "login", 200, user_a)
+            reset = {"id": row["id"], "password": token_urlsafe(12), "current": admin_password}
+            await a.request("POST", "admin/reset-password", 401, reset)
+            await guest.request("POST", "admin/reset-password", 403, {**reset, "current": "bad-password"})
+            await guest.request("POST", "admin/reset-password", 200, reset)
+            await a.request("GET", "session", 401)
+            await a.request("POST", "login", 401, user_a)
+            user_a["password"] = reset["password"]
+            await a.request("POST", "login", 200, user_a)
+            assert not (await a.request("GET", "session", 200))["devices"][0]["online"]
+            await a.request("POST", "agent/bind", 200, {**user_a, "name": "PC", "device": id_a}, browser=False)
+            await control_b.send_json({"type": "ping"})
+            assert (await control_b.receive_json(timeout=6))["type"] == "pong"
+            await a.request("POST", "admin/login", 200, admin)
+            change = {"current": admin_password, "password": token_urlsafe(12)}
+            await guest.request("POST", "admin/password", 400, {**change, "password": "short"})
+            await guest.request("POST", "admin/password", 200, change)
+            await a.request("GET", "admin/users", 401)
+            await guest.request("GET", "admin/users", 401)
+            await guest.request("POST", "admin/login", 401, admin)
+            await guest.request("POST", "admin/login", 200, {**admin, "password": change["password"]})
             await guest.request("POST", "admin/logout", 200)
             await guest.request("GET", "admin/users", 401)
             print("Admin authorization, search, registration, revocation, isolation and restoration passed")
@@ -280,15 +302,17 @@ async def run(args):
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         origin = f"https://127.0.0.1:{listener.getsockname()[1]}"
-        admin_key = token_urlsafe(32) if args.admin else None
-        if admin_key:
-            from hashlib import sha256
-            (Path(temp) / "admin.sha256").write_text(sha256(admin_key.encode()).hexdigest())
+        admin_password = token_urlsafe(32) if args.admin else None
+        if admin_password:
+            from relay_accounts import Accounts, password_hash
+            db = Accounts(Path(temp) / "accounts.sqlite3")
+            db.set_admin("admin", bytes(16), password_hash(admin_password.encode(), bytes(16)))
+            db.close()
         runner = web.AppRunner(create_app(origin, Path(temp) / "accounts.sqlite3"), access_log=None)
         await runner.setup()
         try:
             await web.SockSite(runner, listener, ssl_context=tls).start()
-            await check(origin, trust, args.run_id, args.account_connect, admin_key)
+            await check(origin, trust, args.run_id, args.account_connect, admin_password)
         finally:
             await runner.cleanup()
 
