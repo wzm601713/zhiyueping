@@ -4,13 +4,25 @@
 
 [使用手册](docs/USAGE.md) · [自建指南](docs/DEPLOY.md) · [开发指南](docs/DEVELOPMENT.md)
 
-## 界面预览
+## 电脑浏览器直接显示远程桌面
+
+选择在线电脑后，点击画面即可用鼠标和实体键盘操作。顶部可切换声音、全屏和主题。下图通过实际浏览器控制页展示模拟的 Windows 桌面。
+
+![电脑浏览器连接书房电脑后的远程桌面](docs/images/desktop-demo.png)
+
+## 手机变成触控板
+
+单指滑动移动光标，轻点是左键，双指轻点是右键，双指滑动滚动页面。点底部的「键盘」可使用手机输入法。
+
+| 触控板 | 手机登录 | 电脑列表 |
+| :---: | :---: | :---: |
+| ![手机触控板和键盘入口](docs/images/pad-demo.png) | ![登录](docs/images/login.png) | ![设备](docs/images/devices.png) |
+
+## Windows 客户端与管理后台
 
 ![Windows 主窗口，使用示例域名](docs/images/windows.png)
 
-| 手机登录 | 电脑列表 | 管理后台 |
-| :---: | :---: | :---: |
-| ![登录](docs/images/login.png) | ![设备](docs/images/devices.png) | ![管理](docs/images/admin.png) |
+![管理后台](docs/images/admin.png)
 
 截图仅使用示例域名和测试数据。请使用自己部署的站点。
 
