@@ -582,10 +582,15 @@ class Handler(BaseHTTPRequestHandler):
         status, data = self.server.controller.pair(code, self.client_address[0], self.ticket)
         self.respond(status, json.dumps(data).encode(), "application/json")
 
-    def send_screen_frame(self, protocol, frames):
+    def send_screen_frame(self, protocol, frames, message):
         controller = self.server.controller
         try:
-            geometry, jpeg = frames.capture(lambda: controller.screen_current(self.connection))
+            geometry, jpeg = frames.capture(
+                lambda: controller.screen_current(self.connection),
+                patches=message.get("patches") is True,
+                slow=message.get("slow") is True,
+                public=self.ticket is not None,
+            )
         except OSError:
             frames.reset()
             if not controller.set_screen_size(self.connection, None):
@@ -707,9 +712,9 @@ class Handler(BaseHTTPRequestHandler):
                             "focus": controller.focus_state(), "screen": controller.screen_shared(),
                         })
                     elif screen:
-                        if message.get("type") != "frame" or not self.send_screen_frame(protocol, frames):
+                        if message.get("type") != "frame" or not self.send_screen_frame(protocol, frames, message):
                             return
-                        deadline = monotonic() + 6
+                        deadline = monotonic() + 15
                         continue
                     else:
                         response = controller.receive(message, self.connection)

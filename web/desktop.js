@@ -306,6 +306,9 @@ class RemoteDesktop {
     if (!this.visible || !this.enabled || !this.token || this.stream) return;
     this.waitForFrame("正在连接画面…");
     const ws = openPhonePadSocket("screen");
+    ws.binaryType = "arraybuffer";
+    this.slowStream = false;
+    this.idleFrames = 0;
     this.stream = ws;
     ws.addEventListener("open", () => {
       if (this.stream === ws) ws.send(JSON.stringify({type: "auth", token: this.token}));
@@ -328,8 +331,14 @@ class RemoteDesktop {
   async receiveFrame(ws, data) {
     if (this.stream !== ws) return;
     clearTimeout(this.responseTimer);
-    let delay = 50;
-    if (data instanceof Blob) {
+    let delay = 0;
+    if (data instanceof ArrayBuffer) {
+      this.idleFrames = 0;
+      const elapsed = performance.now() - this.requestStarted;
+      if (data.byteLength > 32768) {
+        if (elapsed > 160) this.slowStream = true;
+        else if (elapsed < 100) this.slowStream = false;
+      }
       try {
         await this.drawFrame(ws, data);
       } catch {
@@ -341,29 +350,45 @@ class RemoteDesktop {
       const status = JSON.parse(data).type;
       if (status === "screen-ready") {
         this.retryDelay = 400;
-        delay = 0;
+      } else if (status === "screen-unchanged") {
+        if (++this.idleFrames > 6) delay = 35;
       } else if (status === "screen-unavailable") {
         if (this.ready) this.waitForFrame("Windows 桌面暂不可用，解锁电脑后会恢复。");
         else this.showStatus("Windows 桌面暂不可用。");
         delay = 650;
       }
     }
-    if (this.stream === ws) this.frameTimer = setTimeout(() => this.requestFrame(ws), delay);
+    if (this.stream !== ws) return;
+    if (delay) this.frameTimer = setTimeout(() => this.requestFrame(ws), delay);
+    else this.requestFrame(ws);
   }
 
-  async drawFrame(ws, blob) {
-    const source = URL.createObjectURL(blob);
+  async drawFrame(ws, data) {
+    const header = new DataView(data);
+    const patch = header.getUint32(0) === 0x50503031; // PP01 + big-endian x, y
+    const x = patch ? header.getUint16(4) : 0;
+    const y = patch ? header.getUint16(6) : 0;
+    const blob = new Blob([new Uint8Array(data, patch ? 8 : 0)], {type: "image/jpeg"});
+    let source, image;
     try {
-      const image = new Image();
-      image.src = source;
-      await image.decode();
-      if (this.stream !== ws) return;
-      const sizeChanged = this.canvas.width !== image.naturalWidth || this.canvas.height !== image.naturalHeight;
-      if (sizeChanged) {
-        this.canvas.width = image.naturalWidth;
-        this.canvas.height = image.naturalHeight;
+      if (window.createImageBitmap) {
+        image = await createImageBitmap(blob);
+      } else {
+        source = URL.createObjectURL(blob);
+        image = new Image();
+        image.src = source;
+        await image.decode();
       }
-      this.context.drawImage(image, 0, 0);
+      if (this.stream !== ws) return;
+      if (patch && (!this.ready || x + image.width > this.canvas.width || y + image.height > this.canvas.height)) {
+        throw new Error("Invalid desktop region");
+      }
+      const sizeChanged = !patch && (this.canvas.width !== image.width || this.canvas.height !== image.height);
+      if (sizeChanged) {
+        this.canvas.width = image.width;
+        this.canvas.height = image.height;
+      }
+      this.context.drawImage(image, x, y);
       if (!this.ready) {
         this.ready = true;
         this.audio.setAvailable(true);
@@ -374,14 +399,16 @@ class RemoteDesktop {
       }
       if (sizeChanged && this.immersive) this.setZoom(this.zoom, this.pan.x, this.pan.y);
     } finally {
-      URL.revokeObjectURL(source);
+      image?.close?.();
+      if (source) URL.revokeObjectURL(source);
     }
   }
 
   requestFrame(ws) {
     if (this.stream !== ws || ws.readyState !== WebSocket.OPEN) return;
-    ws.send('{"type":"frame"}');
-    this.responseTimer = setTimeout(() => ws.close(), 5000);
+    this.requestStarted = performance.now();
+    ws.send(JSON.stringify({type: "frame", patches: true, slow: this.slowStream}));
+    this.responseTimer = setTimeout(() => ws.close(), 12000);
   }
 
   localPoint(event, element) {
