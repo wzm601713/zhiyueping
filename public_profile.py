@@ -72,9 +72,27 @@ def load_profile():
 
 
 def save_profile(profile):
-    path = profile_file()
+    save_protected(profile_file(), json.dumps(asdict(profile)).encode("utf-8"))
+
+
+def load_lan_code():
+    path = profile_file().with_name("lan-code.dat")
+    try:
+        code = dpapi(path.read_bytes(), "CryptUnprotectData")
+    except FileNotFoundError:
+        return None
+    if len(code) != 6 or not code.isdigit():
+        raise OSError("局域网配对码文件损坏")
+    return code.decode("ascii")
+
+
+def save_lan_code(code):
+    save_protected(profile_file().with_name("lan-code.dat"), code.encode("ascii"))
+
+
+def save_protected(path, raw):
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = dpapi(json.dumps(asdict(profile)).encode("utf-8"), "CryptProtectData")
+    data = dpapi(raw, "CryptProtectData")
     with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         staged = Path(stream.name)
         stream.write(data)

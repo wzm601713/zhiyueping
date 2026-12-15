@@ -106,7 +106,7 @@ class Session:
 
 
 class Controller:
-    def __init__(self, mouse, text_focus=None):
+    def __init__(self, mouse, text_focus=None, *, lan_code=None):
         self.mouse = mouse
         self.text_focus = text_focus
         self.lock = Lock()
@@ -120,10 +120,32 @@ class Controller:
         self.transport = None
         self.account_mode = False
         self.relay_up = False
+        self.lan_code = lan_code or self.generate_code()
+        self.lan_attempts = 0
         self.new_code()
 
+    @staticmethod
+    def generate_code():
+        return f"{secrets.randbelow(1_000_000):06}"
+
+    def refresh_lan_code(self, save):
+        with self.lock:
+            if self.transport is not None or self.closed:
+                return
+            updated = self.generate_code()
+            while updated == self.lan_code:
+                updated = self.generate_code()
+            save(updated)
+            self.lan_code = updated
+            self.lan_attempts = 0
+            self.reset_session()
+
     def new_code(self):
-        self.code = "" if self.account_mode else f"{secrets.randbelow(1_000_000):06}"
+        if self.transport is None:
+            self.code = self.lan_code
+            self.attempts = self.lan_attempts
+            return
+        self.code = "" if self.account_mode else self.generate_code()
         self.expires = monotonic() + PAIR_SECONDS
         self.attempts = 0
 
@@ -286,7 +308,7 @@ class Controller:
                 self.release_desktop_buttons()
             if self.session and now - self.session.last_seen > RESUME_SECONDS:
                 self.reset_session()
-            if not self.account_mode and not self.session and now > self.expires:
+            if self.transport is not None and not self.account_mode and not self.session and now > self.expires:
                 self.new_code()
 
     def snapshot(self):
@@ -307,11 +329,16 @@ class Controller:
                 return 409, {"error": "已有设备配对，请在电脑端先断开。"}
             if self.attempts >= 8:
                 return 429, {"error": "尝试次数过多，请在电脑端刷新配对码。"}
-            if monotonic() > self.expires:
+            if self.transport is not None and monotonic() > self.expires:
                 return 403, {"error": "配对码已更新，请查看电脑上当前的配对码。"}
-            self.attempts += 1
             if not hmac.compare_digest(self.code, code):
+                self.attempts += 1
+                if self.transport is None:
+                    self.lan_attempts = self.attempts
                 return 403, {"error": "配对码不正确，请核对电脑上显示的号码。"}
+            if self.transport is None:
+                self.lan_attempts = 0
+            self.attempts = 0
             return self.new_session(address)
 
     def connect_account(self, ticket):

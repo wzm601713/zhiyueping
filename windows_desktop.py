@@ -8,7 +8,7 @@ from time import monotonic, sleep
 import winreg
 
 
-TITLE = "手机触控板"
+TITLE = "PhonePad"
 APP_ID = "PhonePad.LocalMouse"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 WINDOW_PROPERTY = f"{APP_ID}.Window"
@@ -133,14 +133,18 @@ get_cursor = bind(user32, "GetCursorPos", win.BOOL, ctypes.POINTER(win.POINT))
 class TrayIcon:
     CALLBACK_MESSAGE = 0x8001
     NIM_ADD, NIM_MODIFY, NIM_DELETE, NIM_SETFOCUS, NIM_SETVERSION = 0, 1, 2, 3, 4
-    OPEN, EXIT, STOP_SHARING = 1, 2, 3
+    OPEN, EXIT, STOP_SHARING, STARTUP, UPDATE = 1, 2, 3, 4, 5
 
-    def __init__(self, root, icon_path, on_show, on_exit, on_stop_sharing, is_sharing):
+    def __init__(self, root, icon_path, on_show, on_exit, on_stop_sharing, is_sharing,
+                 on_startup, on_update):
         self.root = root
         self.on_show = on_show
         self.on_exit = on_exit
         self.on_stop_sharing = on_stop_sharing
         self.is_sharing = is_sharing
+        self.on_startup = on_startup
+        self.on_update = on_update
+        self.update_status = ""
         self.sharing = False
         self.stop_sharing_label = "停止屏幕共享"
         self.available = False
@@ -220,9 +224,17 @@ class TrayIcon:
         if not menu:
             return
         try:
-            append_menu(menu, 0, self.OPEN, "打开手机触控板")
+            append_menu(menu, 0, self.OPEN, "打开 PhonePad")
             if self.is_sharing():
                 append_menu(menu, 0, self.STOP_SHARING, self.stop_sharing_label)
+            append_menu(menu, 0x0800, 0, None)
+            try:
+                flags = 0x0008 if startup_enabled() else 0  # MF_CHECKED
+            except OSError:
+                flags = 0x0001  # MF_GRAYED
+            append_menu(menu, flags, self.STARTUP, "开机自启")
+            append_menu(menu, 0x0001 if self.update_status else 0,
+                        self.UPDATE, self.update_status or "检查更新")
             append_menu(menu, 0x0800, 0, None)  # MF_SEPARATOR
             append_menu(menu, 0, self.EXIT, "退出程序")
             set_foreground(self.window)
@@ -237,6 +249,10 @@ class TrayIcon:
             self.on_exit()
         elif selected == self.STOP_SHARING:
             self.on_stop_sharing()
+        elif selected == self.STARTUP:
+            self.on_startup()
+        elif selected == self.UPDATE:
+            self.on_update()
         else:
             notify(self.NIM_SETFOCUS, ctypes.byref(self.data))
 
