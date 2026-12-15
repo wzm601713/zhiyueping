@@ -99,6 +99,7 @@ const manualCodeHint = codeHint.textContent;
 
 function setStatus(text, ready = false) {
   connection.textContent = text;
+  connection.title = ready ? `已连接 · ${text}` : text;
   connection.classList.toggle("online", ready);
 }
 
@@ -139,7 +140,7 @@ function enableControls(enabled) {
   online = enabled;
   if (!enabled) remoteDesktop.update(false, null);
   for (const button of controls) button.disabled = !enabled;
-  disconnect.disabled = !enabled;
+  disconnect.disabled = false;
   trackpad.setAttribute("aria-disabled", String(!enabled));
   draft.readOnly = !enabled;
 }
@@ -157,8 +158,10 @@ function showPair(message = "") {
   controlView.hidden = true;
   setComposer(false);
   shell.classList.remove("is-controlling");
-  settings.hidden = true;
-  setStatus("等待配对");
+  document.querySelector("h1").textContent = "PhonePad";
+  disconnect.hidden = true;
+  settings.hidden = !accountPortal?.signedIn;
+  setStatus(accountPortal?.signedIn ? accountPortal.username : "等待配对");
   notify("");
 }
 
@@ -166,7 +169,9 @@ function showControls() {
   pairView.hidden = true;
   controlView.hidden = false;
   shell.classList.add("is-controlling");
+  document.querySelector("h1").textContent = "触控板";
   settings.hidden = false;
+  disconnect.hidden = false;
   openDesktopOnReady = accountPortal?.accountConnect() === true;
   enableControls(false);
   setStatus("正在连接…");
@@ -204,7 +209,7 @@ function connect() {
     if (message.type === "ready") {
       reconnectDelay = 300;
       linkedCode = "";
-      setStatus(`已连接 · ${message.computer}`, true);
+      setStatus(message.computer, true);
       enableControls(true);
       remoteDesktop.update(message.screen === true, token);
       if (openDesktopOnReady && message.screen === true) remoteDesktop.open();
@@ -234,13 +239,15 @@ function connect() {
   });
   client.addEventListener("close", (event) => {
     if (socket !== client) return;
-    if (event.code === 4001 || event.code === 4002) {
+    if (signingOff || event.code === 4001 || event.code === 4002) {
       const direct = accountPortal?.accountConnect();
       const message = event.code === 4002
         ? "这台电脑已从另一个页面连接。"
         : direct ? "连接已结束，选择电脑后可重新连接。" : "连接已结束，请使用电脑上的配对码。";
-      showPair(signingOff ? "" : message);
-      accountPortal?.verifyLogin();
+      const requested = signingOff;
+      showPair(requested ? "" : message);
+      if (requested) accountPortal?.refresh();
+      else accountPortal?.verifyLogin();
       return;
     }
     closeSocket();
@@ -471,6 +478,7 @@ pairForm.addEventListener("submit", async (event) => {
   if (pairSubmit.disabled) return;
   showError("");
   pairSubmit.disabled = true;
+  accountPortal?.busy(true);
   pairSubmit.textContent = "连接中…";
   const abort = new AbortController();
   const timeout = window.setTimeout(() => abort.abort(), 5000);
@@ -506,6 +514,7 @@ pairForm.addEventListener("submit", async (event) => {
     if (code.value === submittedCode) showError("暂时无法联系电脑，请确认电脑端仍在运行并检查网络。");
   } finally {
     window.clearTimeout(timeout);
+    accountPortal?.busy(false);
     pairSubmit.textContent = accountPortal?.connectLabel() || "配对并连接";
     pairSubmit.disabled = accountRelay && !accountPortal.devices.some(
       (device) => device.id === selectedDevice && device.online,
@@ -543,7 +552,11 @@ disconnect.addEventListener("click", () => {
   if (send({type: "bye"})) {
     signingOff = true;
     disconnect.disabled = true;
-    panel.close();
+    window.setTimeout(() => {
+      if (signingOff) showPair();
+    }, 1500);
+  } else {
+    showPair();
   }
 });
 
@@ -613,7 +626,10 @@ function clickButton(button) {
   flushMotion();
   if (send({type: "input", actions: [["click", button]]}) && button === "left") {
     if (!composer.hidden) resetDraft();
-    if (pcFocus.hover) setComposer(true, {automatic: true});
+    if (pcFocus.hover) {
+      if (remoteDesktop.visible) remoteDesktop.focusKeyboard();
+      else setComposer(true, {automatic: true});
+    }
   }
 }
 
@@ -725,6 +741,15 @@ trackpad.addEventListener("keydown", (event) => {
   }
 });
 
+const phonePortrait = matchMedia("(pointer: coarse) and (orientation: portrait) and (min-height: 520px)");
+function arrangeControls() {
+  const combined = remoteDesktop.visible && phonePortrait.matches;
+  shell.classList.toggle("combined", combined);
+  controlView.hidden = !token || (remoteDesktop.visible && !combined);
+  document.querySelector("h1").textContent = remoteDesktop.visible ? "远程桌面" : token ? "触控板" : "PhonePad";
+}
+phonePortrait.addEventListener("change", arrangeControls);
+
 const remoteDesktop = new RemoteDesktop({
   send: (actions) => send({type: "desktop", actions}),
   typeText: (edit) => liveEdit(edit, "desktop-text"),
@@ -734,7 +759,7 @@ const remoteDesktop = new RemoteDesktop({
       resetGesture();
       setComposer(false);
     }
-    controlView.hidden = visible || !pairView.hidden;
+    arrangeControls();
     shell.classList.toggle("desktop-visible", visible);
   },
 });

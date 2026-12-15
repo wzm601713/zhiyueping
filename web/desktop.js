@@ -149,7 +149,7 @@ class RemoteDesktop {
     this.keyboard.addEventListener("blur", () => {
       this.resetKeyboard();
       this.updateKeyboardButtons(false);
-      if (this.ready) this.showStatus("画面已连接 · 点画面开始操作");
+      if (this.ready) this.showStatus("");
     });
     this.keyboard.addEventListener("keydown", (event) => this.key(event));
     this.keyboard.addEventListener("compositionstart", () => { this.composing = true; });
@@ -404,7 +404,7 @@ class RemoteDesktop {
         this.canvas.hidden = false;
         this.placeholder.hidden = true;
         this.updateKeyboardButtons();
-        this.showStatus("画面已连接 · 点画面开始操作");
+        this.showStatus("");
       }
       if (sizeChanged && this.immersive) this.setZoom(this.zoom, this.pan.x, this.pan.y);
     } finally {

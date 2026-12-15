@@ -15,12 +15,15 @@ class AccountPortal {
     this.submit = byId("account-submit");
     this.error = byId("account-error");
     this.logoutButton = byId("account-logout");
-    this.choice = byId("device-choice");
+    this.list = byId("device-list");
+    this.manage = byId("manage-devices");
+    this.refreshButton = byId("refresh-devices");
+    this.deviceId = "";
+    this.managing = false;
     this.hint = byId("device-hint");
     this.codeField = byId("code-field");
     this.codeInput = byId("code");
     this.pairSubmit = byId("pair-submit");
-    this.removeButton = byId("remove-device");
     this.pairForm = byId("pair-form");
     this.devices = [];
     this.invite = null;
@@ -28,16 +31,17 @@ class AccountPortal {
     this.registering = false;
     this.revision = 0;
     byId("device-field").hidden = false;
-    byId("refresh-devices").addEventListener("click", () => this.refresh());
-    this.choice.addEventListener("change", () => {
-      this.invite = null;
-      this.select(this.choice.value);
+    this.pair.classList.add("device-view");
+    this.pair.setAttribute("aria-labelledby", "devices-title");
+    this.refreshButton.addEventListener("click", () => this.refresh());
+    this.manage.addEventListener("click", () => {
+      this.managing = !this.managing;
       this.showError("");
-      this.setCode("");
+      this.renderDevices();
+      this.select("");
     });
     this.form.addEventListener("submit", (event) => this.authenticate(event));
     this.logoutButton.addEventListener("click", () => this.logout());
-    this.removeButton.addEventListener("click", () => this.remove());
     this.change.addEventListener("click", () => this.toggleForm());
     this.passwordVisibility.addEventListener("click", () => this.showPassword(this.password.type === "password"));
   }
@@ -77,6 +81,10 @@ class AccountPortal {
 
   askLogin(message = "") {
     this.signedIn = false;
+    this.devices = [];
+    this.list.replaceChildren();
+    this.deviceId = "";
+    this.setDevice("");
     this.revision++;
     this.showPair();
     this.pair.hidden = true;
@@ -113,6 +121,7 @@ class AccountPortal {
 
   async refresh() {
     const revision = ++this.revision;
+    this.busy(true);
     try {
       const {result, data} = await this.request("session");
       if (revision !== this.revision) return;
@@ -123,23 +132,21 @@ class AccountPortal {
       if (!result.ok) throw new Error("session");
       const existing = this.readToken();
       this.signedIn = true;
-      this.devices = data.devices;
+      this.username = data.username;
+      this.devices = data.devices.sort((a, b) => Number(b.online) - Number(a.online));
       this.view.hidden = true;
       this.logoutButton.hidden = false;
-      const selected = this.invite?.device || existing?.device || this.choice.value;
-      this.choice.replaceChildren();
-      for (const device of this.devices) {
-        this.choice.add(new Option(device.name + (device.online ? " · 在线" : " · 离线"), device.id));
-      }
+      const selected = this.invite?.device || existing?.device || this.deviceId;
+      this.managing = false;
+      this.renderDevices();
       if (this.invite && !this.devices.some((device) => device.id === selected)) {
         this.invite = null;
         this.showPair("此配对链接不属于当前账号。");
         this.select("");
         return;
       }
-      const fallback = this.devices.find((device) => device.online) || this.devices[0];
-      this.select(this.devices.some((device) => device.id === selected) ? selected : fallback?.id || "");
-      if (existing?.device === this.choice.value && !this.invite) {
+      this.select(this.devices.some((device) => device.id === selected) ? selected : "");
+      if (existing?.device === this.deviceId && !this.invite) {
         this.showControls(existing.token);
         return;
       }
@@ -147,26 +154,70 @@ class AccountPortal {
       this.applyInvite();
     } catch {
       if (revision === this.revision) this.askLogin("暂时无法读取账号状态，请重试。");
+    } finally {
+      if (revision === this.revision || !this.signedIn) this.busy(false);
     }
   }
 
+  renderDevices() {
+    this.manage.hidden = !this.devices.length;
+    this.manage.textContent = this.managing ? "完成" : "管理";
+    this.manage.setAttribute("aria-pressed", String(this.managing));
+    this.list.replaceChildren();
+    for (const device of this.devices) {
+      const row = document.createElement("div");
+      row.setAttribute("role", "listitem");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "device-row";
+      button.classList.toggle("online", device.online);
+      button.disabled = !this.managing && !device.online;
+      const icon = document.createElement("span");
+      icon.className = "display-icon";
+      const name = document.createElement("strong");
+      name.textContent = device.name;
+      const status = document.createElement("small");
+      status.textContent = device.online ? "在线" : "离线";
+      const action = document.createElement("span");
+      action.className = "device-action";
+      action.textContent = this.managing ? "解绑" : device.online ? (device.accountConnect ? "连接" : "配对") : "";
+      button.append(icon, name, status, action);
+      button.addEventListener("click", () => {
+        if (this.managing) return this.remove(device);
+        this.showError("");
+        this.setCode("");
+        this.select(device.id);
+        if (device.accountConnect) this.pairForm.requestSubmit();
+        else this.codeInput.focus();
+      });
+      row.append(button);
+      this.list.append(row);
+    }
+  }
+
+  busy(value) {
+    this.list.inert = value;
+    this.manage.disabled = value;
+    this.refreshButton.disabled = value;
+    this.list.setAttribute("aria-busy", String(value));
+  }
+
   select(id) {
-    this.choice.value = id;
+    this.deviceId = id;
     this.setDevice(id);
     const device = this.selected();
-    const showCode = Boolean(device && !device.accountConnect);
+    const showCode = Boolean(device?.online && !device.accountConnect);
     this.codeField.hidden = !showCode;
     this.codeInput.disabled = !showCode;
-    this.choice.disabled = !this.devices.length;
-    this.removeButton.disabled = !device;
+    this.pairSubmit.hidden = !showCode;
     this.pairSubmit.disabled = !device?.online;
     this.pairSubmit.textContent = this.connectLabel();
-    this.hint.textContent = !device ? "在 Windows PhonePad 登录同一账号并绑定电脑。"
-      : device.online ? "" : "请在电脑端开启公网模式，再点击刷新。";
+    this.hint.textContent = !this.devices.length ? "在电脑上打开 PhonePad，选择公网并登录同一账号。"
+      : device && !device.online ? "请在电脑端开启公网模式，再点击刷新。" : "";
   }
 
   selected() {
-    return this.devices.find((item) => item.id === this.choice.value);
+    return this.devices.find((item) => item.id === this.deviceId);
   }
 
   accountConnect() {
@@ -197,6 +248,7 @@ class AccountPortal {
   }
 
   async logout() {
+    document.getElementById("settings-panel").close();
     this.logoutButton.disabled = true;
     try {
       const {result, data} = await this.request("logout", "POST");
@@ -209,18 +261,17 @@ class AccountPortal {
     }
   }
 
-  async remove() {
-    const device = this.choice.value;
-    if (!device || !window.confirm("解除绑定后，需要在这台电脑上重新登录。继续解绑？")) return;
-    this.removeButton.disabled = true;
+  async remove(device) {
+    if (!window.confirm(`解除「${device.name}」的绑定？之后需要在这台电脑上重新登录。`)) return;
+    this.busy(true);
     try {
-      const {result, data} = await this.request(`device/${device}`, "DELETE");
+      const {result, data} = await this.request(`device/${device.id}`, "DELETE");
       if (result.ok) await this.refresh();
       else this.showError(data.error);
     } catch {
       this.showError("解绑失败，请重试。");
     } finally {
-      this.removeButton.disabled = !this.choice.value;
+      this.busy(false);
     }
   }
 

@@ -19,13 +19,13 @@
       <div class="identity">
         <span class="brand" aria-hidden="true"><span class="glyph icon-pointer"></span></span>
         <div>
-          <h1>手机触控板</h1>
+          <h1>PhonePad</h1>
           <p class="connection" role="status" id="connection">等待配对</p>
         </div>
       </div>
       <div class="mast-actions">
-        <button type="button" class="glass toolbar-button" id="account-logout" hidden>退出账号</button>
         <button type="button" class="glass toolbar-button" id="open-desktop" hidden>远程桌面</button>
+        <button type="button" class="glass toolbar-button" id="disconnect" hidden>断开连接</button>
         <button type="button" class="glass settings-button" id="settings" aria-label="设置" hidden>
           <span aria-hidden="true" class="glyph icon-settings"></span>
         </button>
@@ -62,12 +62,12 @@
         <h2 id="pair-title">连接电脑</h2>
         <div class="device-field" id="device-field" hidden>
           <div class="device-label">
-            <label for="device-choice">我的电脑</label>
+            <h2 id="devices-title">我的电脑</h2>
+            <button type="button" class="glass toolbar-button" id="manage-devices" aria-pressed="false">管理</button>
             <button type="button" class="glass toolbar-button" id="refresh-devices">刷新</button>
           </div>
-          <select id="device-choice" aria-describedby="device-hint"></select>
+          <div id="device-list" role="list" aria-labelledby="devices-title"></div>
           <p class="description" id="device-hint"></p>
-          <button type="button" class="glass toolbar-button" id="remove-device">解绑电脑</button>
         </div>
         <div class="code-field" id="code-field">
           <p class="description" id="code-hint">输入电脑上显示的 6 位配对码。</p>
@@ -93,7 +93,7 @@
           <p class="remote-status" id="remote-status" role="status">正在连接画面…</p>
         </div>
         <div class="remote-actions">
-          <button type="button" class="glass toolbar-button remote-audio-toggle" id="remote-audio-toggle" disabled>播放声音</button>
+          <button type="button" class="glass toolbar-button remote-audio-toggle" id="remote-audio-toggle" data-compact="true" disabled>声音</button>
           <button type="button" class="glass toolbar-button" id="remote-keyboard">键盘</button>
           <button type="button" class="glass toolbar-button" id="remote-fullscreen">全屏</button>
           <button type="button" class="glass toolbar-button" id="remote-back">触控板</button>
@@ -110,7 +110,7 @@
             <button type="button" class="glass toolbar-button" id="remote-pan" aria-label="单指平移画面" aria-pressed="false" hidden>平移</button>
             <button type="button" class="glass toolbar-button remote-audio-toggle" id="remote-fullscreen-audio" data-compact="true" disabled>声音</button>
             <button type="button" class="glass toolbar-button" id="remote-fullscreen-keys">键盘</button>
-            <button type="button" class="glass toolbar-button" id="remote-fullscreen-exit" aria-label="退出全屏">退出</button>
+            <button type="button" class="glass toolbar-button" id="remote-fullscreen-exit" aria-label="退出全屏">收起</button>
           </div>
         </div>
         <textarea class="remote-keys" id="remote-keys" rows="1" autocomplete="off"
@@ -129,7 +129,10 @@
         <div class="pad-center" aria-hidden="true">
           <div class="pad-reticle"><span class="glyph icon-pointer"></span></div>
         </div>
-        <p class="pad-guide" id="trackpad-guide">单指移动 · 双指滚动</p>
+        <div class="pad-guide" id="trackpad-guide">
+          <span>单指移动</span><span>双指滚动</span>
+          <span>单击左键</span><span>双指轻点右键</span>
+        </div>
         <span class="sr-only" id="keyboard-guide">方向键移动光标，回车单击，上一页和下一页键滚动。</span>
       </div>
 
@@ -184,7 +187,7 @@
         <p><strong>轻点</strong><span>单指左键，双指右键</span></p>
         <p><strong>拖拽</strong><span>点按「拖拽」后滑动，再点一次松开</span></p>
       </div>
-      <button type="button" class="glass disconnect" id="disconnect">断开连接</button>
+      <button type="button" class="glass disconnect" id="account-logout" hidden>退出账号</button>
     </form>
   </dialog>
 </body>
