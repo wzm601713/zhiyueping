@@ -17,6 +17,17 @@ class AccountPortal {
     this.logoutButton = byId("account-logout");
     this.list = byId("device-list");
     this.manage = byId("manage-devices");
+    this.editor = byId("rename-dialog");
+    this.nameField = byId("device-name");
+    this.renameError = byId("rename-error");
+    this.saveName = byId("rename-save");
+    this.cancelName = byId("rename-cancel");
+    this.cancelName.onclick = () => this.editor.close();
+    this.editor.oncancel = event => { if (this.saveName.disabled) event.preventDefault(); };
+    byId("rename-form").onsubmit = event => {
+      event.preventDefault();
+      this.rename();
+    };
     this.refreshButton = byId("refresh-devices");
     this.deviceId = "";
     this.managing = false;
@@ -93,6 +104,7 @@ class AccountPortal {
 
   askLogin(message = "") {
     this.signedIn = false;
+    this.editor.close();
     this.devices = [];
     this.list.replaceChildren();
     this.deviceId = "";
@@ -204,10 +216,17 @@ class AccountPortal {
       status.textContent = device.online ? "在线" : "离线";
       const action = document.createElement("span");
       action.className = "device-action";
-      action.textContent = this.managing ? "解绑" : device.online ? (device.accountConnect ? "连接" : "配对") : "";
+      action.textContent = this.managing ? "改名" : device.online ? (device.accountConnect ? "连接" : "配对") : "";
       button.append(icon, name, status, action);
       button.addEventListener("click", () => {
-        if (this.managing) return this.remove(device);
+        if (this.managing) {
+          this.editing = device;
+          this.nameField.value = device.name;
+          this.renameError.hidden = true;
+          this.editor.showModal();
+          this.nameField.select();
+          return;
+        }
         this.showError("");
         this.setCode("");
         this.select(device.id);
@@ -215,6 +234,16 @@ class AccountPortal {
         else this.codeInput.focus();
       });
       row.append(button);
+      if (this.managing) {
+        row.className = "device-edit";
+        const unlink = document.createElement("button");
+        unlink.type = "button";
+        unlink.className = "unlink";
+        unlink.textContent = "解绑";
+        unlink.setAttribute("aria-label", "解绑 " + device.name);
+        unlink.onclick = () => this.remove(device);
+        row.append(unlink);
+      }
       this.list.append(row);
     }
   }
@@ -282,6 +311,28 @@ class AccountPortal {
       this.setStatus("暂时无法退出，请重试。");
     } finally {
       this.logoutButton.disabled = false;
+    }
+  }
+
+  async rename() {
+    if (this.saveName.disabled) return;
+    const device = this.editing;
+    const name = this.nameField.value.trim();
+    this.saveName.disabled = this.cancelName.disabled = true;
+    try {
+      if (!name) throw new Error("请输入电脑名称。");
+      const {result, data} = await this.request("device/" + device.id, "PATCH", {name});
+      if (result.status === 401) return this.askLogin("登录已到期，请重新登录。");
+      if (!result.ok) throw new Error(data.error || "保存失败，请刷新后重试。");
+      device.name = data.name;
+      this.editor.close();
+      this.renderDevices();
+      this.list.children[this.devices.indexOf(device)]?.firstElementChild.focus({preventScroll: true});
+    } catch (error) {
+      this.renameError.textContent = error instanceof TypeError ? "无法连接服务器，请重试。" : error.message;
+      this.renameError.hidden = false;
+    } finally {
+      this.saveName.disabled = this.cancelName.disabled = false;
     }
   }
 

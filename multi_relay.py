@@ -315,6 +315,17 @@ class MultiRelay:
             if link.agent is not None:
                 await link.agent.close(code=4001)
 
+    async def rename_device(self, request):
+        self.browser(request)
+        device = request.match_info["device"]
+        name = (await read_json(request)).get("name")
+        login = self.authorize_device(request, device)
+        if (not isinstance(name, str) or not name.isprintable() or not 1 <= len(name.strip()) <= 64):
+            return error("请输入 1–64 个可显示的字符。", 400)
+        if not self.db.rename_device(login.owner, device, name.strip()):
+            raise web.HTTPNotFound()
+        return web.json_response({"name": name.strip()})
+
     async def remove_device(self, request):
         self.browser(request)
         login = self.login(request)
@@ -447,6 +458,7 @@ def create_app(origin, database):
     app.router.add_get(prefix + "/agent", relay.register_agent)
     app.router.add_get(prefix + "/agent/bridge/{id}", relay.bridge)
     app.router.add_get(prefix + "/device/{device}/{lane}", relay.viewer)
+    app.router.add_patch(prefix + "/device/{device}", relay.rename_device)
     app.router.add_delete(prefix + "/device/{device}", relay.remove_device)
     app.on_shutdown.append(relay.shutdown)
     app.on_cleanup.append(relay.cleanup)

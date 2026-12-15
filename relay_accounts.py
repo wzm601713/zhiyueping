@@ -181,6 +181,11 @@ class Accounts:
             "SELECT id, name FROM devices WHERE owner = ? ORDER BY name, id", (owner,),
         ).fetchall()
 
+    def rename_device(self, owner, device, name):
+        return bool(self.db.execute(
+            "UPDATE devices SET name=? WHERE owner=? AND id=?", (name, owner, device),
+        ).rowcount)
+
     def owns(self, owner, device):
         return self.db.execute("SELECT 1 FROM devices WHERE id = ? AND owner = ?",
                                (device, owner)).fetchone() is not None
@@ -190,8 +195,9 @@ class Accounts:
         self.db.execute("BEGIN IMMEDIATE")
         try:
             if previous and self.owns(owner, previous):
-                self.db.execute("UPDATE devices SET name = ?, key_hash = ? WHERE id = ? AND owner = ?",
-                                (name, token_hash(secret), previous, owner))
+                # Reauthentication rotates credentials without overwriting the display name.
+                self.db.execute("UPDATE devices SET key_hash = ? WHERE id = ? AND owner = ?",
+                                (token_hash(secret), previous, owner))
                 device = previous
             elif len(self.devices(owner)) < 10:
                 device = token_urlsafe(12)

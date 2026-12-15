@@ -33,6 +33,9 @@ class Recorder:
     def move(self, x, y):
         self.events.append(("move", x, y))
 
+    def move_absolute(self, x, y, width, height):
+        self.events.append(("position", x, y, width, height))
+
     def type_text(self, text, backspaces, key):
         self.events.append(("text", text, backspaces, key))
         return "sent"
@@ -151,6 +154,18 @@ async def check(origin, trust, run_id, account_mode=False, admin_password=None):
         )
         id_a, id_b = device_a["device"], device_b["device"]
         assert id_a != id_b
+        if trust is not None:
+            path = f"device/{id_a}"
+            await guest.request("PATCH", path, 401, {"name": "No session"})
+            await b.request("PATCH", path, 404, {"name": "Not mine"})
+            await a.request("PATCH", path, 403, {"name": "No origin"}, browser=False)
+            await a.request("PATCH", path, 400, {"name": "  "})
+            await a.request("PATCH", path, 400, {"name": "x" * 65})
+            await a.request("PATCH", path, 200, {"name": "  书房电脑  "})
+            device_a = await guest.request("POST", "agent/bind", 200, {
+                **user_a, "name": "Test PC A", "device": id_a,
+            }, browser=False)
+            assert (await a.request("GET", "session", 200))["devices"][0]["name"] == "书房电脑"
         await guest.request("POST", "agent/bind", 404, {**user_b, "name": "Test PC B",
                                                         "device": id_a}, browser=False)
         host_a, host_b = [Host(origin, item["device"], item["key"], trust, account_mode=account_mode)

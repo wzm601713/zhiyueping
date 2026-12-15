@@ -79,6 +79,19 @@ class RemoteDesktop {
     this.openButton.addEventListener("click", () => this.open());
     document.getElementById("remote-back").addEventListener("click", () => this.hide());
     this.fullscreenButton.addEventListener("click", () => this.enterFullscreen());
+    if (document.querySelector(".shell.pc")) {
+      this.fullscreenButton.title = "全屏后移到顶部中央显示工具栏，按 Esc 退出";
+      this.fullscreenExit.textContent = "退出全屏";
+      this.stage.addEventListener("pointermove", event => {
+        if (!this.immersive || event.buttons) return;
+        const rect = this.stage.getBoundingClientRect();
+        const y = event.clientY - rect.top;
+        const centered = Math.abs(event.clientX - rect.left - rect.width / 2) < 125;
+        if (centered && y <= 8) this.fullscreenTools.classList.add("revealed");
+        else if (!centered || y > 74) this.fullscreenTools.classList.remove("revealed");
+      });
+      this.stage.addEventListener("pointerleave", () => this.fullscreenTools.classList.remove("revealed"));
+    }
     bindDesktopButton(this.fullscreenExit, () => this.leaveFullscreen());
     bindDesktopButton(this.fitButton, () => this.setZoom(1, 0, 0));
     bindDesktopButton(this.panButton, () => {
@@ -196,7 +209,8 @@ class RemoteDesktop {
     document.documentElement.classList.add("remote-page-fullscreen");
     this.fullscreenTools.hidden = false;
     this.resizeFullscreen();
-    this.fullscreenExit.focus({preventScroll: true});
+    if (this.mobileFullscreen) this.fullscreenExit.focus({preventScroll: true});
+    else this.fullscreenButton.blur();
     if (document.fullscreenEnabled && this.stage.requestFullscreen) {
       try { await this.stage.requestFullscreen({navigationUI: "hide"}); }
       catch { /* The page already uses the visible viewport. */ }
@@ -229,6 +243,7 @@ class RemoteDesktop {
     this.rotated = false;
     this.keyboard.blur();
     this.fullscreenTools.hidden = true;
+    this.fullscreenTools.classList.remove("revealed");
     this.stage.classList.remove("is-immersive", "is-rotated", "is-mobile-fullscreen");
     this.setZoom(1, 0, 0);
     document.documentElement.classList.remove("remote-page-fullscreen");
@@ -377,7 +392,8 @@ class RemoteDesktop {
     const patch = header.getUint32(0) === 0x50503031; // PP01 + big-endian x, y
     const x = patch ? header.getUint16(4) : 0;
     const y = patch ? header.getUint16(6) : 0;
-    const blob = new Blob([new Uint8Array(data, patch ? 8 : 0)], {type: "image/jpeg"});
+    const bytes = new Uint8Array(data, patch ? 8 : 0);
+    const blob = new Blob([bytes], {type: bytes[0] === 0x89 ? "image/png" : "image/jpeg"});
     let source, image;
     try {
       if (window.createImageBitmap) {
@@ -417,7 +433,7 @@ class RemoteDesktop {
   requestFrame(ws) {
     if (this.stream !== ws || ws.readyState !== WebSocket.OPEN) return;
     this.requestStarted = performance.now();
-    ws.send(JSON.stringify({type: "frame", patches: true, slow: this.slowStream}));
+    ws.send(JSON.stringify({type: "frame", patches: true, lossless: true, slow: this.slowStream}));
     this.responseTimer = setTimeout(() => ws.close(), 12000);
   }
 
@@ -601,6 +617,11 @@ class RemoteDesktop {
 
   key(event) {
     if (!this.ready || this.composing || event.isComposing || event.keyCode === 229) return;
+    if (event.code === "Escape" && this.immersive && !this.mobileFullscreen && !event.shiftKey) {
+      event.preventDefault();
+      this.leaveFullscreen();
+      return;
+    }
     if (event.code === "Escape" && event.shiftKey) {
       event.preventDefault();
       this.releasePointer();

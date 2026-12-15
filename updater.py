@@ -14,7 +14,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
-VERSION = 17
+VERSION = 18
 BASE = "https://pad.example.com/example-updates/"
 PUBLIC_KEY = bytes.fromhex("a8b4dda2d0bf495c4485cd09fcbbe583436566d6e586f4f507cbf7acdf201fcf")
 

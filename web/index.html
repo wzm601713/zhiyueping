@@ -185,6 +185,18 @@
     </section>
   </main>
 
+  <dialog id="rename-dialog" aria-labelledby="rename-title">
+    <form class="sheet" id="rename-form">
+      <h2 id="rename-title">修改电脑名称</h2>
+      <label for="device-name">仅修改账号内的显示名称</label>
+      <input id="device-name" maxlength="64" autocomplete="off" required placeholder="例如：书房电脑">
+      <p class="error" role="alert" id="rename-error" hidden></p>
+      <div>
+        <button type="button" class="glass toolbar-button" id="rename-cancel">取消</button>
+        <button type="submit" class="primary" id="rename-save">保存</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="settings-panel" aria-labelledby="settings-title">
     <form method="dialog" class="sheet">
       <header>

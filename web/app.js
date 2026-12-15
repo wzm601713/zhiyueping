@@ -240,7 +240,7 @@ function connect() {
     if (message.type === "ready") {
       reconnectDelay = 300;
       linkedCode = "";
-      setStatus(message.computer, true);
+      setStatus(accountPortal?.selected()?.name || message.computer, true);
       enableControls(true);
       remoteDesktop.update(message.screen === true, token);
       if (openDesktopOnReady && message.screen === true) remoteDesktop.open();

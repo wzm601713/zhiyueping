@@ -612,9 +612,10 @@ class Handler(BaseHTTPRequestHandler):
     def send_screen_frame(self, protocol, frames, message):
         controller = self.server.controller
         try:
-            geometry, jpeg = frames.capture(
+            geometry, payload = frames.capture(
                 lambda: controller.screen_current(self.connection),
                 patches=message.get("patches") is True,
+                lossless=message.get("lossless") is True,
                 slow=message.get("slow") is True,
                 public=self.ticket is not None,
             )
@@ -626,7 +627,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             if not geometry or not controller.set_screen_size(self.connection, geometry):
                 return False
-            event = BytesMessage(data=jpeg) if jpeg else TextMessage(data='{"type":"screen-unchanged"}')
+            event = BytesMessage(data=payload) if payload else TextMessage(data='{"type":"screen-unchanged"}')
         self.wfile.write(protocol.send(event))
         return True
 
