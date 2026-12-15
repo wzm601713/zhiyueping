@@ -221,7 +221,12 @@ h1 { font-size: 1.25rem; letter-spacing: -.035em; }
   transform-origin: left top;
   transform: translateX(var(--remote-screen-width, 100vw)) rotate(90deg);
 }
-.remote-stage.is-immersive .remote-viewport { touch-action: none; }
+.remote-stage.is-immersive .remote-viewport {
+  touch-action: none;
+  overflow: clip;
+  user-select: none;
+  -webkit-user-select: none;
+}
 .remote-stage.is-immersive:fullscreen {
   inset: 0;
   width: 100%;
@@ -246,7 +251,7 @@ h1 { font-size: 1.25rem; letter-spacing: -.035em; }
   border-color: var(--brand);
   background: var(--active);
 }
-.remote-dock .remote-audio-toggle[aria-pressed="true"] {
+.remote-dock .toolbar-button[aria-pressed="true"] {
   border-color: #9be5d2;
   background: #23584f;
 }

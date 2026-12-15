@@ -52,6 +52,8 @@ class RemoteDesktop {
     this.fullscreenTools = document.getElementById("remote-floating");
     this.fullscreenExit = document.getElementById("remote-fullscreen-exit");
     this.fitButton = document.getElementById("remote-fullscreen-fit");
+    this.panButton = document.getElementById("remote-pan");
+    this.panOnly = false;
     this.keyButtons = [this.keyButton, document.getElementById("remote-fullscreen-keys")];
     this.audio = new RemoteAudio({
       buttons: [document.getElementById("remote-audio-toggle"), document.getElementById("remote-fullscreen-audio")],
@@ -79,6 +81,10 @@ class RemoteDesktop {
     this.fullscreenButton.addEventListener("click", () => this.enterFullscreen());
     bindDesktopButton(this.fullscreenExit, () => this.leaveFullscreen());
     bindDesktopButton(this.fitButton, () => this.setZoom(1, 0, 0));
+    bindDesktopButton(this.panButton, () => {
+      this.cancelTouches();
+      this.setPanMode(!this.panOnly);
+    });
     document.addEventListener("fullscreenchange", () => this.fullscreenChanged());
     document.addEventListener("keydown", (event) => {
       if (this.immersive && !event.defaultPrevented && event.key === "Escape") this.leaveFullscreen();
@@ -130,7 +136,10 @@ class RemoteDesktop {
     this.viewport.addEventListener("pointermove", (event) => this.touchMove(event));
     this.viewport.addEventListener("pointerup", (event) => this.touchEnd(event, false));
     for (const event of ["pointercancel", "lostpointercapture"]) {
-      this.viewport.addEventListener(event, (pointer) => this.touchEnd(pointer, true));
+      this.viewport.addEventListener(event, (pointer) => {
+        if (event === "lostpointercapture" && pointer.target !== this.viewport) return;
+        this.touchEnd(pointer, true);
+      });
     }
     this.canvas.addEventListener("wheel", (event) => this.wheel(event), {passive: false});
     this.keyboard.addEventListener("focus", () => {
@@ -425,9 +434,17 @@ class RemoteDesktop {
       Math.round(clampDesktop(y / height, 0, 1) * 65535)];
   }
 
+  setPanMode(enabled) {
+    this.panOnly = enabled;
+    this.panButton.setAttribute("aria-pressed", String(enabled));
+    this.panButton.textContent = enabled ? "平移中" : "平移";
+  }
+
   setZoom(scale, x, y) {
     this.zoom = clampDesktop(scale, 1, 6);
-    const limit = (size, viewport) => Math.max(0, (size * this.zoom - viewport) / 2);
+    // Allow corner controls to move inside the touchable area, away from system gestures.
+    const inset = Math.min(44, (this.zoom - 1) * 100);
+    const limit = (size, viewport) => Math.max(0, (size * this.zoom - viewport) / 2 + inset);
     const limitX = limit(this.canvas.offsetWidth, this.viewport.clientWidth);
     const limitY = limit(this.canvas.offsetHeight, this.viewport.clientHeight);
     this.pan = {x: clampDesktop(x, -limitX, limitX), y: clampDesktop(y, -limitY, limitY)};
@@ -435,6 +452,8 @@ class RemoteDesktop {
     this.canvas.style.setProperty("--desktop-pan-x", `${this.pan.x}px`);
     this.canvas.style.setProperty("--desktop-pan-y", `${this.pan.y}px`);
     if (this.fitButton.disabled !== (this.zoom === 1)) this.fitButton.disabled = this.zoom === 1;
+    this.panButton.hidden = !this.mobileFullscreen || this.zoom === 1;
+    if (this.panOnly && this.zoom === 1) this.setPanMode(false);
   }
 
   isFullscreenTouch(event) {
@@ -447,6 +466,10 @@ class RemoteDesktop {
     this.viewport.setPointerCapture(event.pointerId);
     this.touches.set(event.pointerId, event);
     if (this.touches.size === 1) {
+      if (this.panOnly) {
+        this.beginPan(event);
+        return;
+      }
       this.touchMode = "pending";
       this.touchStart = event;
       this.touchTarget = this.point(event, false);
@@ -457,6 +480,12 @@ class RemoteDesktop {
         ? {...this.measureTouch(), zoom: this.zoom, pan: this.pan}
         : null;
     }
+  }
+
+  beginPan(event) {
+    this.touchMode = "pan";
+    this.touchStart = this.localPoint(event, this.viewport);
+    this.panStart = this.pan;
   }
 
   measureTouch() {
@@ -475,7 +504,11 @@ class RemoteDesktop {
   touchMove(event) {
     if (!this.touches.has(event.pointerId)) return;
     this.touches.set(event.pointerId, event);
-    if (this.touchMode === "view") {
+    if (this.touchMode === "pan") {
+      const current = this.localPoint(event, this.viewport);
+      this.setZoom(this.zoom, this.panStart.x + current.x - this.touchStart.x,
+        this.panStart.y + current.y - this.touchStart.y);
+    } else if (this.touchMode === "view") {
       const current = this.measureTouch();
       const scale = clampDesktop(this.pinch.zoom * current.distance / this.pinch.distance, 1, 6);
       const factor = scale / this.pinch.zoom;
@@ -499,8 +532,12 @@ class RemoteDesktop {
       this.send([this.touchTarget, ["button", "left", true], ["button", "left", false]]);
     }
     if (cancelled) this.releasePointer();
-    this.touchMode = this.touches.size ? "blocked" : null;
     this.pinch = null;
+    if (!cancelled && this.touchMode === "view" && this.touches.size === 1 && this.zoom > 1) {
+      this.beginPan(this.touches.values().next().value);
+    } else {
+      this.touchMode = this.touches.size ? "blocked" : null;
+    }
   }
 
   cancelTouches() {

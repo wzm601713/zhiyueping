@@ -54,6 +54,7 @@ class PublicProfile:
     username: str
     device: str
     key: str
+    start_public: bool = True
 
 
 def load_profile():

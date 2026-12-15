@@ -1,4 +1,5 @@
 from pathlib import Path
+from dataclasses import replace
 from queue import Empty, SimpleQueue
 from secrets import token_urlsafe
 from threading import Thread
@@ -12,6 +13,7 @@ import webbrowser
 import winreg
 
 import qrcode
+import updater
 
 from host import Controller, local_addresses, start_server
 from mouse_input import WindowsMouse
@@ -154,6 +156,8 @@ class Desktop:
         self.refresh.pack(side="left")
         self.exit_action = ttk.Button(footer, text="退出程序", command=self.exit)
         self.exit_action.pack(side="left", padx=(8, 0))
+        self.update_button = ttk.Button(footer, text="检查更新", command=self.check_update)
+        self.update_button.pack(side="left", padx=(8, 0))
         self.action = ttk.Button(footer, text="刷新配对码", command=self.reset_pairing)
         self.action.pack(side="right")
 
@@ -167,11 +171,16 @@ class Desktop:
         startup.pack(side="left")
         try:
             self.autostart.set(startup_enabled())
+            if self.autostart.get() and getattr(sys, "frozen", False) and "--tray" not in sys.argv:
+                set_startup(True)
         except OSError:
             startup.state(["disabled"])
         ttk.Label(preferences, text="关闭窗口后在系统托盘运行", style="Status.TLabel").pack(side="right")
 
-        self.refresh_addresses()
+        if self.relay_config and self.relay_config.start_public:
+            self.start_relay(self.relay_config)
+        else:
+            self.refresh_addresses()
         self.update_status()
         try:
             self.tray = TrayIcon(root, icon, self.show, self.exit,
@@ -225,6 +234,15 @@ class Desktop:
             self.selected_address = next(iter(self.addresses), "")
         self.update_pairing_links(*self.controller.snapshot())
 
+    def remember_mode(self, public):
+        if not self.relay_config or self.relay_config.start_public == public:
+            return
+        self.relay_config = replace(self.relay_config, start_public=public)
+        try:
+            save_profile(self.relay_config)
+        except OSError:
+            messagebox.showwarning(TITLE, "无法保存本次模式切换，下次启动仍会使用之前的模式。", parent=self.root)
+
     def select_mode(self):
         if self.mode.get() == "lan":
             self.controller.set_transport(None)
@@ -234,8 +252,10 @@ class Desktop:
             self.relay_settings.pack_forget()
             self.refresh.pack(side="left", before=self.exit_action)
             self.refresh_addresses()
+            self.remember_mode(False)
         elif not self.relay:
             if self.relay_config:
+                self.remember_mode(True)
                 self.start_relay(self.relay_config)
             else:
                 self.mode.set("lan")
@@ -501,6 +521,45 @@ class Desktop:
         self.share_action.configure(text="停止屏幕共享" if sharing else "开启屏幕共享",
                                     style="Stop.TButton" if sharing else "TButton")
 
+    def check_update(self, release=None):
+        self.update_button.configure(state="disabled", text="正在下载…" if release else "正在检查…")
+        replies = SimpleQueue()
+
+        def worker():
+            try:
+                if release:
+                    updater.prepare(release, lambda value: replies.put(("progress", value)))
+                    replies.put(("restart", None))
+                else:
+                    replies.put(("release", updater.check_release()))
+            except Exception as error:
+                replies.put(("error", str(error)))
+
+        def finish():
+            while not replies.empty():
+                kind, value = replies.get()
+                if kind == "progress":
+                    self.update_button.configure(text=f"下载 {value}%")
+                    continue
+                if kind == "restart":
+                    self.exit()
+                    return
+                self.update_button.configure(state="normal", text="检查更新", command=self.check_update)
+                if kind == "error":
+                    messagebox.showerror("更新失败", f"请检查网络和安装目录的写入权限。\n{value}", parent=self.root)
+                elif value[0] > updater.VERSION:
+                    self.update_button.configure(text=f"下载并安装 v{value[0]}",
+                                                 command=lambda: self.check_update(value))
+                    messagebox.showinfo("发现新版本", f"PhonePad v{value[0]}（{value[1] / 1024**2:.1f} MB）\n"
+                                        "点击「下载并安装」后，软件会断开当前连接并自动重启。", parent=self.root)
+                else:
+                    messagebox.showinfo("检查更新", f"PhonePad v{updater.VERSION} 已是最新版本。", parent=self.root)
+                return
+            self.root.after(100, finish)
+
+        Thread(target=worker, name="PhonePad update", daemon=True).start()
+        self.root.after(100, finish)
+
     def toggle_startup(self):
         enabled = self.autostart.get()
         try:
@@ -539,6 +598,12 @@ class Desktop:
 
 
 def main():
+    if getattr(sys, "frozen", False) and "--apply-update" in sys.argv:
+        try:
+            updater.replace_and_restart(Path(sys.executable))
+        except (OSError, ValueError) as error:
+            messagebox.showerror("更新失败", f"请重新打开 PhonePad。\n{error}")
+        return
     start_in_tray = "--tray" in sys.argv[1:]
     mutex = take_instance(show_existing=not start_in_tray)
     if not mutex:
@@ -562,6 +627,8 @@ def main():
         Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True).start()
         text_focus.start(lambda: controller.snapshot()[0] == "connected")
         desktop = Desktop(root, controller, server)
+        if getattr(sys, "frozen", False) and "--updated" in sys.argv:
+            Thread(target=updater.clean_helper, daemon=True).start()
         if not start_in_tray or not desktop.tray or not desktop.tray.available:
             root.deiconify()
         root.mainloop()
